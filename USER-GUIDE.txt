@@ -1,10 +1,14 @@
-SWIPANGAN 0.2.2 — local macOS prototype
+SWIPANGAN 0.2.3 — local macOS prototype
 Requires macOS 15 or later, Apple Silicon.
-Install: drag Swipangan into Applications. This local development build
+Install: drag Swipangan into Applications, eject the disk image, and open
+that installed copy. Do not grant permissions from a mounted installer. This local development build
 is ad-hoc signed, not notarized for external distribution. Do not disable Gatekeeper.
 If macOS blocks it, review the usual Privacy & Security approval for this app.
 
-1. Choose the meeting window; window selection does not start capture.
+1. Use Grant permission to authorize screen and system audio capture.
+   If asked, enable the installed copy in System Settings, quit, and reopen.
+   Recheck shows whether access is granted without prompting. Then choose
+   the meeting window; selection does not start capture.
 2. With all participants' knowledge and permission, check the consent box. Grant macOS screen/system audio and Speech
    Recognition permissions when prompted. Start listening to transcribe on-device.
    Audio may include other playback from that application.
@@ -18,7 +22,8 @@ If macOS blocks it, review the usual Privacy & Security approval for this app.
    and notes. After consent and meeting source selection, it starts listening
    and local AI; otherwise select the window and consent right in the overlay. Use Stop to stop audio;
    closing the overlay alone leaves the main session running. Start local AI
-   alone does not listen. Float on top still pins the full dashboard.
+   alone does not listen. The live audio status distinguishes absent buffers
+   from buffers arriving and speech updates. Buffers alone do not prove audible speech. Float on top still pins the full dashboard.
    To keep notes private, share only a
    selected application window or a different display, and check what participants
    can see. Full-screen/display sharing can reveal this window.

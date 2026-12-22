@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreGraphics
 import ScreenCaptureKit
 import Speech
 import AVFoundation
@@ -8,6 +9,8 @@ import UniformTypeIdentifiers
 final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate {
     private let lock = NSLock()
     private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var receivedBuffers = 0
+    var bufferCount: Int { lock.lock(); defer { lock.unlock() }; return receivedBuffers }
     let stopped: (Error) -> Void
     init(request: SFSpeechAudioBufferRecognitionRequest, stopped: @escaping (Error) -> Void) {
         self.currentRequest = request; self.stopped = stopped
@@ -15,6 +18,7 @@ final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, sampleBuffer.isValid else { return }
         lock.lock(); defer { lock.unlock() }
+        receivedBuffers += 1
         currentRequest?.appendAudioSampleBuffer(sampleBuffer)
     }
     func setRequest(_ request: SFSpeechAudioBufferRecognitionRequest?) {
@@ -48,6 +52,35 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
     @Published var floating = false
     @Published var clipFinishing = false
     @Published var ollamaStatus = "Local AI not checked."
+    @Published var screenPermission = false
+    @Published var audioStatus = "Audio inactive."
+    private var permissionRequested = false
+    private var audioMonitorTask: Task<Void, Never>?
+    private var resultCount = 0
+    var runningFromInstaller: Bool { Bundle.main.bundleURL.path.hasPrefix("/Volumes/") }
+    func checkScreenPermission() {
+        screenPermission = CGPreflightScreenCaptureAccess()
+    }
+    func requestScreenPermission() {
+        guard !runningFromInstaller else {
+            status = "Install Swipangan before granting permission; do not run from the disk image."
+            return
+        }
+        checkScreenPermission()
+        guard !screenPermission, !permissionRequested else {
+            status = screenPermission ? "Screen & audio permission is granted. Find windows." : "Permission was requested. Enable Swipangan in System Settings and quit/reopen this app."
+            return
+        }
+        permissionRequested = true
+        _ = CGRequestScreenCaptureAccess()
+        checkScreenPermission()
+        status = screenPermission ? "Screen & audio permission is granted. Find windows." : "Enable Swipangan in System Settings → Privacy & Security → Screen & System Audio Recording. Then quit and reopen Swipangan."
+    }
+    func openScreenSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
     private var ownedOllama: Process?
     private var recognizer: SFSpeechRecognizer?
     private var completedTranscript = ""
@@ -72,6 +105,15 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
     }
     func refreshWindows() async {
         guard !listening, !busy else { return }
+        guard !runningFromInstaller else {
+            status = "Open the installed app in Applications, not the disk image."
+            return
+        }
+        checkScreenPermission()
+        guard screenPermission else {
+            status = "Screen & audio permission is not granted to this copy. Use Grant permission; if already enabled, quit and reopen the installed app."
+            return
+        }
         busy = true; defer { busy = false }
         status = "Finding available meeting windows…"
         do {
@@ -79,13 +121,19 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
             windows = content.windows.filter { $0.isOnScreen && $0.owningApplication?.bundleIdentifier != Bundle.main.bundleIdentifier && !($0.title ?? "").isEmpty }
             if !windows.contains(where: { $0.windowID == selected }) { selected = 0 }
             status = windows.isEmpty ? "No available windows. Open your meeting app." : "Choose a meeting window, then Start listening."
-        } catch { status = "Unable to list windows: \(error.localizedDescription). Check System Settings → Privacy & Security → Screen & System Audio Recording for Swipangan, then relaunch if required." }
+        } catch { windows = []; selected = 0; checkScreenPermission(); status = "Unable to list windows: \(error.localizedDescription). Check System Settings → Privacy & Security → Screen & System Audio Recording for Swipangan, then relaunch if required." }
     }
     func start() async {
         guard consent, !listening, !busy, let window = windows.first(where: { $0.windowID == selected }) else { return }
+        guard !runningFromInstaller else { status = "Use the installed app, not the disk image."; return }
+        checkScreenPermission()
+        guard screenPermission else { status = "Screen & audio permission is missing. Grant permission and reopen the installed app."; return }
         busy = true; defer { busy = false }
+        status = "Checking speech recognition permission…"
+        audioStatus = "Audio inactive."
+        resultCount = 0
         let permission = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) } }
-        guard permission == .authorized else { status = "Speech Recognition permission is required."; return }
+        guard permission == .authorized else { status = "Speech Recognition denied or restricted. Enable Swipangan in System Settings → Privacy & Security → Speech Recognition."; return }
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             status = "On-device English speech recognition is unavailable. No audio was captured."; return
         }
@@ -112,7 +160,27 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
             sink = audio; stream = newStream; activeWindow = window
             startSpeechSegment(req, session: session)
             try await newStream.startCapture()
+            guard generation == session else { try? await newStream.stopCapture(); return }
             listening = true; status = "LISTENING — tell participants. Stop when the meeting ends."
+            audioStatus = "Waiting for audio from selected app…"
+            audioMonitorTask = Task { [weak self, weak audio] in
+                var previous = 0
+                var quietTicks = 0
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled, let self, let audio, self.listening, self.generation == session else { return }
+                    let total = audio.bufferCount
+                    quietTicks = total == previous ? quietTicks + 1 : 0
+                    if total == 0 || quietTicks >= 2 {
+                        self.audioStatus = "No audio buffers arriving. Play audio in the selected app and check the selected window."
+                    } else if self.resultCount == 0 {
+                        self.audioStatus = "Receiving audio buffers; waiting for recognized speech."
+                    } else {
+                        self.audioStatus = "Receiving audio · (self.resultCount) speech updates."
+                    }
+                    previous = total
+                }
+            }
             suggestionsTask = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 12_000_000_000)
@@ -129,6 +197,7 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
             Task { @MainActor in
                 guard let self, self.generation == session, self.segmentID == segment else { return }
                 if let result {
+                    self.resultCount += 1
                     self.liveSegment = result.bestTranscription.formattedString
                     self.transcript = [self.completedTranscript, self.liveSegment].filter { !$0.isEmpty }.joined(separator: "\n")
                 }
@@ -182,6 +251,8 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
     func stop() async {
         generation += 1
         suggestionsTask?.cancel(); suggestionsTask = nil
+        audioMonitorTask?.cancel(); audioMonitorTask = nil
+        audioStatus = "Audio inactive."
         if recording { stopClip() }
         sink?.setRequest(nil)
         if let stream { try? await stream.stopCapture() }
@@ -246,7 +317,7 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
         catch { clipStatus = "Unable to stop clip: \(error.localizedDescription)" }
     }
     func openCaptures() { if let url = try? captureDirectory { NSWorkspace.shared.open(url) } }
-    var readyToListen: Bool { consent && selected != 0 && windows.contains { $0.windowID == selected } }
+    var readyToListen: Bool { !runningFromInstaller && screenPermission && consent && selected != 0 && windows.contains { $0.windowID == selected } }
     func startOverlayListening() async {
         guard readyToListen, !busy, !listening else { return }
         await start()
@@ -300,7 +371,17 @@ struct PrivateOverlayView: View {
             }
             Text(vm.status).font(.caption).foregroundStyle(.secondary)
                 .lineLimit(3)
+            if vm.listening {
+                Text(vm.audioStatus).font(.caption).foregroundStyle(.secondary)
+            }
             if !vm.listening {
+                if !vm.screenPermission {
+                    HStack {
+                        Button("Grant permission") { vm.requestScreenPermission() }
+                        Button("Settings") { vm.openScreenSettings() }
+                        Button("Recheck") { vm.checkScreenPermission() }
+                    }.font(.caption)
+                }
                 Toggle("Participants have agreed to capture.", isOn: $vm.consent)
                     .font(.caption).disabled(vm.busy)
                 HStack {
@@ -348,6 +429,7 @@ struct PrivateOverlayView: View {
             Text("Share only your presentation window; full-display sharing can show this panel. Closing it does not stop listening; use Stop.")
                 .font(.caption2).foregroundStyle(.secondary)
         }.padding(12).frame(minWidth: 288, minHeight: 245)
+            .onAppear { vm.checkScreenPermission() }
     }
 }
 struct ContentView: View {
@@ -358,6 +440,7 @@ struct ContentView: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text("Swipangan").font(.largeTitle.bold())
+                    Text("Version " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")).font(.caption).foregroundStyle(.secondary)
                     Text("Local meeting assistant · private presenter workspace").foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -371,6 +454,15 @@ struct ContentView: View {
                 Button(vm.floating ? "Unpin" : "Float on top") { vm.setFloating() }
             }
             Text("Share only your presentation window or a different display. Full-display sharing may reveal this panel. Only capture meetings with participant permission. Audio may include other playback from the selected application.").font(.callout).foregroundStyle(.secondary)
+            if vm.runningFromInstaller {
+                Text("Install the app in Applications, eject the disk image, and reopen the installed version before granting access.").font(.callout.bold()).foregroundStyle(.orange)
+            }
+            HStack {
+                Text(vm.screenPermission ? "Screen & audio permission: granted" : "Screen & audio permission: not granted").font(.caption)
+                Button("Grant permission") { vm.requestScreenPermission() }.disabled(vm.screenPermission)
+                Button("Open settings") { vm.openScreenSettings() }
+                Button("Recheck") { vm.checkScreenPermission() }
+            }
             Toggle("I have permission to transcribe, screenshot and record this meeting.", isOn: $vm.consent).disabled(vm.busy || vm.listening)
             HStack {
                 Button(vm.busy ? "Working…" : "Choose meeting window") { Task { await vm.refreshWindows() } }.disabled(vm.busy || vm.listening)
@@ -380,13 +472,14 @@ struct ContentView: View {
                 }.pickerStyle(.menu).disabled(vm.listening || vm.busy || vm.windows.isEmpty)
             }
             HStack {
-                Button("Start listening") { Task { await vm.start() } }.buttonStyle(.borderedProminent).disabled(!vm.consent || vm.selected == 0 || vm.busy || vm.listening)
+                Button("Start listening") { Task { await vm.start() } }.buttonStyle(.borderedProminent).disabled(!vm.readyToListen || vm.busy || vm.listening)
                 Button("Stop") { Task { await vm.stop() } }.disabled(!vm.listening)
                 Button("Screenshot") { Task { await vm.screenshot() } }.disabled(!vm.listening)
                 Button(vm.recording ? "Stop clip" : "Record clip") { if vm.recording { vm.stopClip() } else { vm.startClip() } }.disabled(!vm.listening || vm.clipFinishing)
                 Button("Show captures") { vm.openCaptures() }
             }
             HStack { Circle().fill(vm.listening ? Color.red : Color.gray).frame(width: 10,height: 10); Text(vm.status).font(.callout).fontWeight(.medium) }
+            if vm.listening { Text(vm.audioStatus).font(.caption).foregroundStyle(.secondary) }
             if !vm.clipStatus.isEmpty { Text(vm.clipStatus).font(.caption).foregroundStyle(.secondary) }
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading) {
@@ -415,6 +508,7 @@ struct ContentView: View {
             }
             Text("No cloud AI calls. Captures remain local. Transcription and clip functionality require macOS permissions and verification.").font(.caption).foregroundStyle(.secondary)
         }.padding(24).frame(minWidth: 840, minHeight: 640)
+            .onAppear { vm.checkScreenPermission() }
             .onDisappear { overlay.close(); Task { await vm.stop(); vm.stopOllama() } }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in vm.stopOllama() }
     }
