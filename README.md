@@ -20,6 +20,7 @@ Run `./build.sh` from this repository on a Mac. It creates an ad-hoc signed deve
 - Capture operates on the selected app/window; audio may include other playback from that application.
 - Speech recognition is requested on-device; response suggestions go only to localhost Ollama.
 - Clips and screenshots are saved in `~/Documents/Swipangan Captures`.
+- Private Overlay opens a separate compact floating panel, sharing the same notes, live session and suggestions as the main dashboard. After consent and source selection, opening it starts listening and local AI. Closing the panel does not stop the session; use Stop.
 - Floating presenter notes are not guaranteed hidden during full-display sharing. Share only the intended window or a separate display and verify the participant view.
 - The repo excludes captured content, model binaries, build products and credentials.
 

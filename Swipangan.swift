@@ -71,14 +71,15 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
         }
     }
     func refreshWindows() async {
-        guard consent else { status = "Confirm participant permission first."; return }
+        guard !listening, !busy else { return }
         busy = true; defer { busy = false }
+        status = "Finding available meeting windows…"
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             windows = content.windows.filter { $0.isOnScreen && $0.owningApplication?.bundleIdentifier != Bundle.main.bundleIdentifier && !($0.title ?? "").isEmpty }
-            if !windows.contains(where: { $0.windowID == selected }) { selected = windows.first?.windowID ?? 0 }
+            if !windows.contains(where: { $0.windowID == selected }) { selected = 0 }
             status = windows.isEmpty ? "No available windows. Open your meeting app." : "Choose a meeting window, then Start listening."
-        } catch { status = "Unable to list windows: \(error.localizedDescription)" }
+        } catch { status = "Unable to list windows: \(error.localizedDescription). Check System Settings → Privacy & Security → Screen & System Audio Recording for Swipangan, then relaunch if required." }
     }
     func start() async {
         guard consent, !listening, !busy, let window = windows.first(where: { $0.windowID == selected }) else { return }
@@ -245,10 +246,113 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
         catch { clipStatus = "Unable to stop clip: \(error.localizedDescription)" }
     }
     func openCaptures() { if let url = try? captureDirectory { NSWorkspace.shared.open(url) } }
+    var readyToListen: Bool { consent && selected != 0 && windows.contains { $0.windowID == selected } }
+    func startOverlayListening() async {
+        guard readyToListen, !busy, !listening else { return }
+        await start()
+        if listening { await startOllama() }
+    }
     func setFloating() { floating.toggle(); NSApp.keyWindow?.level = floating ? .floating : .normal }
+}
+@MainActor final class OverlayController: NSObject, ObservableObject, NSWindowDelegate {
+    private var panel: NSPanel?
+    func show(_ vm: Copilot) {
+        if let panel {
+            panel.makeKeyAndOrderFront(nil)
+            return
+        }
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 360),
+                             styleMask: [.titled, .closable, .resizable, .utilityWindow],
+                             backing: .buffered, defer: false)
+        window.title = "Swipangan · Private Overlay"
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+        window.hidesOnDeactivate = false
+        window.minSize = NSSize(width: 300, height: 255)
+        window.contentView = NSHostingView(rootView: PrivateOverlayView(vm: vm))
+        window.delegate = self
+        if let area = NSScreen.main?.visibleFrame {
+            window.setFrameTopLeftPoint(NSPoint(x: area.maxX - 380, y: area.maxY - 48))
+        } else { window.center() }
+        panel = window
+        window.makeKeyAndOrderFront(nil)
+    }
+    func windowWillClose(_ notification: Notification) { panel = nil }
+    func close() { panel?.close(); panel = nil }
+}
+struct PrivateOverlayView: View {
+    @ObservedObject var vm: Copilot
+    @State private var showNotes = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Circle().fill(vm.listening ? Color.red : Color.gray).frame(width: 8, height: 8)
+                Text(vm.listening ? (vm.recording ? "LISTENING · RECORDING" : "LISTENING") : "NOT LISTENING")
+                    .font(.caption.bold())
+                Spacer()
+                if vm.listening {
+                    Button("Stop") { Task { await vm.stop() } }
+                } else {
+                    Button("Start listening") { Task { await vm.startOverlayListening() } }
+                        .disabled(!vm.readyToListen || vm.busy)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            Text(vm.status).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(3)
+            if !vm.listening {
+                Toggle("Participants have agreed to capture.", isOn: $vm.consent)
+                    .font(.caption).disabled(vm.busy)
+                HStack {
+                    Button(vm.busy ? "Working…" : "Find windows") { Task { await vm.refreshWindows() } }
+                        .disabled(vm.busy)
+                    Picker("Meeting", selection: $vm.selected) {
+                        Text("Select window").tag(UInt32(0))
+                        ForEach(vm.windows, id: \.windowID) { window in
+                            Text((window.owningApplication?.applicationName ?? "App") + " — " + (window.title ?? "")).tag(window.windowID)
+                        }
+                    }.pickerStyle(.menu).labelsHidden().disabled(vm.busy || vm.windows.isEmpty)
+                }
+            }
+            Picker("View", selection: $showNotes) {
+                Text("Suggested replies").tag(false)
+                Text("Notes").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
+            if showNotes {
+                TextEditor(text: $vm.notes)
+                    .font(.callout)
+                    .border(.gray.opacity(0.2))
+            } else {
+                ScrollView {
+                    Text(vm.suggestion.isEmpty ? "Suggested replies appear as the transcript updates." : vm.suggestion)
+                        .font(.system(size: 14))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                }.background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                HStack {
+                    Text(vm.thinking ? "Thinking…" : (vm.transcript.isEmpty ? "Waiting for speech" : "Transcript available"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Suggest") { Task { await vm.suggest() } }
+                        .disabled(vm.thinking || vm.transcript.isEmpty)
+                }
+                if !vm.ollamaStatus.hasPrefix("Local AI ready") {
+                    HStack {
+                        Text(vm.ollamaStatus).font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Start AI") { Task { await vm.startOllama() } }
+                    }
+                }
+            }
+            Text("Share only your presentation window; full-display sharing can show this panel. Closing it does not stop listening; use Stop.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }.padding(12).frame(minWidth: 288, minHeight: 245)
+    }
 }
 struct ContentView: View {
     @StateObject private var vm = Copilot()
+    @StateObject private var overlay = OverlayController()
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -257,16 +361,23 @@ struct ContentView: View {
                     Text("Local meeting assistant · private presenter workspace").foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("Private Overlay") {
+                    overlay.show(vm)
+                    if vm.readyToListen && !vm.listening && !vm.busy {
+                        Task { await vm.startOverlayListening() }
+                    }
+                }.buttonStyle(.borderedProminent)
+                    .help("Open the compact panel. Starts listening only after permission and a meeting window are selected.")
                 Button(vm.floating ? "Unpin" : "Float on top") { vm.setFloating() }
             }
             Text("Share only your presentation window or a different display. Full-display sharing may reveal this panel. Only capture meetings with participant permission. Audio may include other playback from the selected application.").font(.callout).foregroundStyle(.secondary)
             Toggle("I have permission to transcribe, screenshot and record this meeting.", isOn: $vm.consent).disabled(vm.busy || vm.listening)
             HStack {
-                Button("Choose meeting window") { Task { await vm.refreshWindows() } }.disabled(!vm.consent || vm.busy || vm.listening)
+                Button(vm.busy ? "Working…" : "Choose meeting window") { Task { await vm.refreshWindows() } }.disabled(vm.busy || vm.listening)
                 Picker("Source", selection: $vm.selected) {
                     Text("Select window").tag(UInt32(0))
                     ForEach(vm.windows, id: \.windowID) { window in Text((window.owningApplication?.applicationName ?? "App") + " — " + (window.title ?? "")).tag(window.windowID) }
-                }.disabled(vm.listening || vm.busy)
+                }.pickerStyle(.menu).disabled(vm.listening || vm.busy || vm.windows.isEmpty)
             }
             HStack {
                 Button("Start listening") { Task { await vm.start() } }.buttonStyle(.borderedProminent).disabled(!vm.consent || vm.selected == 0 || vm.busy || vm.listening)
@@ -299,12 +410,12 @@ struct ContentView: View {
                 Text(vm.ollamaStatus).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Check AI") { Task { await vm.checkOllama() } }
-                Button("Start local AI") { Task { await vm.startOllama() } }
+                Button("Start local AI") { Task { await vm.startOllama() } }.help("Starts the response model only; use Start listening to capture meeting audio.")
                 Button("Stop local AI") { vm.stopOllama() }
             }
             Text("No cloud AI calls. Captures remain local. Transcription and clip functionality require macOS permissions and verification.").font(.caption).foregroundStyle(.secondary)
         }.padding(24).frame(minWidth: 840, minHeight: 640)
-            .onDisappear { Task { await vm.stop(); vm.stopOllama() } }
+            .onDisappear { overlay.close(); Task { await vm.stop(); vm.stopOllama() } }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in vm.stopOllama() }
     }
 }
