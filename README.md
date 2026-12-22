@@ -16,6 +16,7 @@ Run `./build.sh` from this repository on a Mac. It creates an ad-hoc signed deve
 ## Privacy and usage
 
 - Obtain participant permission before any transcription, screenshot or clip.
+- Preferred source selection: after obtaining participant permission, use Choose window in macOS & listen. This uses the system single-window chooser for per-session authorization and leaves system capture indicators visible. Legacy listing is a fallback.
 - Install to Applications and eject the DMG before granting permission. The first-run screen authorization check uses Core Graphics preflight; only the explicit Grant permission button asks. The app displays buffer arrival and speech updates separately. No test captures are sent to a network service.
 - Nothing is captured automatically on launch. Choose the meeting window and start explicitly; stop when finished.
 - Capture operates on the selected app/window; audio may include other playback from that application.

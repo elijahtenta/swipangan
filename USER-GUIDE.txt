@@ -1,11 +1,14 @@
-SWIPANGAN 0.2.3 — local macOS prototype
+SWIPANGAN 0.2.4 — local macOS prototype
 Requires macOS 15 or later, Apple Silicon.
 Install: drag Swipangan into Applications, eject the disk image, and open
 that installed copy. Do not grant permissions from a mounted installer. This local development build
 is ad-hoc signed, not notarized for external distribution. Do not disable Gatekeeper.
 If macOS blocks it, review the usual Privacy & Security approval for this app.
 
-1. Use Grant permission to authorize screen and system audio capture.
+1. Preferred: confirm participant consent and choose the button "Choose window
+   in macOS & listen." Select one window in macOS, then grant Speech Recognition
+   if prompted. Use Stop when done. The manual legacy path below is optional.
+   Legacy: Use Grant permission to authorize screen and system audio capture.
    If asked, enable the installed copy in System Settings, quit, and reopen.
    Recheck shows whether access is granted without prompting. Then choose
    the meeting window; selection does not start capture.

@@ -35,6 +35,19 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
     func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) { change("Clip saved in Swipangan Captures.") }
 }
 
+final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
+    let selected: (SCContentFilter, SCStream?) -> Void
+    let canceled: () -> Void
+    let failed: (Error) -> Void
+    init(selected: @escaping (SCContentFilter, SCStream?) -> Void,
+         canceled: @escaping () -> Void, failed: @escaping (Error) -> Void) {
+        self.selected = selected; self.canceled = canceled; self.failed = failed
+    }
+    func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) { selected(filter, stream) }
+    func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) { canceled() }
+    func contentSharingPickerStartDidFailWithError(_ error: Error) { failed(error) }
+}
+
 @MainActor final class Copilot: ObservableObject {
     @Published var consent = false
     @Published var windows: [SCWindow] = []
@@ -92,7 +105,60 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
     private var clip: SCRecordingOutput?
     private var clipDelegate: ClipDelegate?
     private let queue = DispatchQueue(label: "swipangan.audio")
-    private var activeWindow: SCWindow?
+    private var activeFilter: SCContentFilter?
+    private var nativeObserver: NativePickerObserver?
+    private var awaitingNativeSelection = false
+    func chooseNativeWindow() {
+        guard consent, !busy, !listening, !runningFromInstaller else { return }
+        busy = true; awaitingNativeSelection = true
+        status = "Choose one meeting window in macOS. Listening starts only after you confirm the selection."
+        let observer = NativePickerObserver(selected: { [weak self] filter, stream in
+            Task { @MainActor in
+                guard let self else { return }
+                if stream != nil {
+                    if self.listening { await self.stop(); self.status = "Selection changed; start a new consented session." }
+                    return
+                }
+                guard self.awaitingNativeSelection else { return }
+                self.awaitingNativeSelection = false
+                guard filter.style == .window, self.consent else {
+                    self.closeNativePicker(); self.status = "Select a single window and confirm participant permission."; return
+                }
+                await self.startCapture(filter: filter)
+                if self.listening { await self.startOllama() }
+                else { self.closeNativePicker() }
+            }
+        }, canceled: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.awaitingNativeSelection else { return }
+                self.closeNativePicker(); self.status = "Window selection canceled. Nothing captured."
+            }
+        }, failed: { [weak self] error in
+            Task { @MainActor in
+                guard let self, self.awaitingNativeSelection else { return }
+                self.closeNativePicker(); self.status = "macOS window picker failed: " + error.localizedDescription
+            }
+        })
+        nativeObserver = observer
+        let picker = SCContentSharingPicker.shared
+        var configuration = SCContentSharingPickerConfiguration()
+        configuration.allowedPickerModes = [.singleWindow]
+        configuration.allowsChangingSelectedContent = false
+        configuration.excludedBundleIDs = [Bundle.main.bundleIdentifier ?? "com.elijahtenta.swipangan"]
+        picker.configuration = configuration
+        picker.maximumStreamCount = 1
+        picker.add(observer)
+        picker.isActive = true
+        picker.present(using: .window)
+    }
+    func closeNativePicker() {
+        let picker = SCContentSharingPicker.shared
+        if let nativeObserver { picker.remove(nativeObserver) }
+        if nativeObserver != nil { picker.isActive = false }
+        nativeObserver = nil
+        awaitingNativeSelection = false
+        busy = false
+    }
     private var generation = 0
     private var suggestionsTask: Task<Void, Never>?
     private var lastRequestText = ""
@@ -128,6 +194,9 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
         guard !runningFromInstaller else { status = "Use the installed app, not the disk image."; return }
         checkScreenPermission()
         guard screenPermission else { status = "Screen & audio permission is missing. Grant permission and reopen the installed app."; return }
+        await startCapture(filter: SCContentFilter(desktopIndependentWindow: window))
+    }
+    private func startCapture(filter: SCContentFilter) async {
         busy = true; defer { busy = false }
         status = "Checking speech recognition permission…"
         audioStatus = "Audio inactive."
@@ -153,11 +222,10 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
         config.minimumFrameInterval = CMTime(value: 1, timescale: 15)
         config.capturesAudio = true; config.excludesCurrentProcessAudio = true
         config.sampleRate = 48000; config.channelCount = 2
-        let filter = SCContentFilter(desktopIndependentWindow: window)
         let newStream = SCStream(filter: filter, configuration: config, delegate: audio)
         do {
             try newStream.addStreamOutput(audio, type: .audio, sampleHandlerQueue: queue)
-            sink = audio; stream = newStream; activeWindow = window
+            sink = audio; stream = newStream; activeFilter = filter
             startSpeechSegment(req, session: session)
             try await newStream.startCapture()
             guard generation == session else { try? await newStream.stopCapture(); return }
@@ -257,7 +325,8 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
         sink?.setRequest(nil)
         if let stream { try? await stream.stopCapture() }
         speechTask?.cancel(); speechTask = nil
-        stream = nil; sink = nil; activeWindow = nil; recognizer = nil
+        stream = nil; sink = nil; activeFilter = nil; recognizer = nil
+        closeNativePicker()
         listening = false; status = "Stopped — nothing is captured."
     }
     func suggest() async {
@@ -285,12 +354,13 @@ final class ClipDelegate: NSObject, SCRecordingOutputDelegate {
         } catch { suggestion = "Local Ollama unavailable. Start Ollama and select an installed model. No transcript was sent to an external service." }
     }
     func screenshot() async {
-        guard consent, listening, let activeWindow else { return }
+        guard consent, listening, let activeFilter else { return }
         do {
             let config = SCStreamConfiguration()
-            config.width = max(1, Int(activeWindow.frame.width * 2))
-            config.height = max(1, Int(activeWindow.frame.height * 2))
-            let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: activeWindow), configuration: config)
+            let scale = CGFloat(activeFilter.pointPixelScale)
+            config.width = max(1, Int(activeFilter.contentRect.width * scale))
+            config.height = max(1, Int(activeFilter.contentRect.height * scale))
+            let image = try await SCScreenshotManager.captureImage(contentFilter: activeFilter, configuration: config)
             let bitmap = NSBitmapImageRep(cgImage: image)
             let url = try captureDirectory.appendingPathComponent("Screenshot-\(UUID().uuidString).png")
             guard let data = bitmap.representation(using: .png, properties: [:]) else { return }
@@ -384,6 +454,9 @@ struct PrivateOverlayView: View {
                 }
                 Toggle("Participants have agreed to capture.", isOn: $vm.consent)
                     .font(.caption).disabled(vm.busy)
+                Button("Choose window in macOS & listen") { vm.chooseNativeWindow() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!vm.consent || vm.busy || vm.runningFromInstaller)
                 HStack {
                     Button(vm.busy ? "Working…" : "Find windows") { Task { await vm.refreshWindows() } }
                         .disabled(vm.busy)
@@ -458,14 +531,16 @@ struct ContentView: View {
                 Text("Install the app in Applications, eject the disk image, and reopen the installed version before granting access.").font(.callout.bold()).foregroundStyle(.orange)
             }
             HStack {
-                Text(vm.screenPermission ? "Screen & audio permission: granted" : "Screen & audio permission: not granted").font(.caption)
+                Text(vm.screenPermission ? "Legacy screen permission: granted" : "Legacy screen permission: not granted (macOS picker available)").font(.caption)
                 Button("Grant permission") { vm.requestScreenPermission() }.disabled(vm.screenPermission)
                 Button("Open settings") { vm.openScreenSettings() }
                 Button("Recheck") { vm.checkScreenPermission() }
             }
             Toggle("I have permission to transcribe, screenshot and record this meeting.", isOn: $vm.consent).disabled(vm.busy || vm.listening)
             HStack {
-                Button(vm.busy ? "Working…" : "Choose meeting window") { Task { await vm.refreshWindows() } }.disabled(vm.busy || vm.listening)
+                Button("Choose window in macOS & listen") { vm.chooseNativeWindow() }.buttonStyle(.borderedProminent)
+                    .disabled(!vm.consent || vm.busy || vm.listening || vm.runningFromInstaller)
+                Button(vm.busy ? "Working…" : "Find windows (legacy)") { Task { await vm.refreshWindows() } }.disabled(vm.busy || vm.listening)
                 Picker("Source", selection: $vm.selected) {
                     Text("Select window").tag(UInt32(0))
                     ForEach(vm.windows, id: \.windowID) { window in Text((window.owningApplication?.applicationName ?? "App") + " — " + (window.title ?? "")).tag(window.windowID) }
