@@ -1,0 +1,28 @@
+# Swipangan
+
+A local-first SwiftUI meeting copilot for Apple silicon Macs. It provides consent-based on-device speech transcription, suggested responses using a local Ollama model, presenter notes, and manually triggered screenshots and meeting clips.
+
+## Requirements
+
+- macOS 15 or later on Apple silicon
+- Xcode or current Command Line Tools for development
+- Ollama for AI suggestions; a locally installed model such as `qwen3:8b`
+- macOS Screen & System Audio Recording and Speech Recognition permissions for capture
+
+## Build
+
+Run `./build.sh` from this repository on a Mac. It creates an ad-hoc signed development app and DMG in a new timestamped build directory. The original orange eye icon is rendered locally from the Swift drawing source. No Apple Developer account or external AI API is required; a distributed product would need proper signing and notarization.
+
+## Privacy and usage
+
+- Obtain participant permission before any transcription, screenshot or clip.
+- Nothing is captured automatically on launch. Choose the meeting window and start explicitly; stop when finished.
+- Capture operates on the selected app/window; audio may include other playback from that application.
+- Speech recognition is requested on-device; response suggestions go only to localhost Ollama.
+- Clips and screenshots are saved in `~/Documents/Swipangan Captures`.
+- Floating presenter notes are not guaranteed hidden during full-display sharing. Share only the intended window or a separate display and verify the participant view.
+- The repo excludes captured content, model binaries, build products and credentials.
+
+## Verification
+
+The initial development build passed an idle launch smoke test, the installer mounted and its executable and icon were verified, and a synthetic question produced a response using Qwen3 8B on localhost. Real-system audio transcription, recording and screenshot functionality still require a consented interactive test. See USER-GUIDE.txt for setup.

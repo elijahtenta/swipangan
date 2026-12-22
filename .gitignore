@@ -1,0 +1,14 @@
+.DS_Store
+build/
+*.app/
+*.dmg
+*.iconset/
+*.icns
+*.log
+*.mp4
+*.m4a
+*.wav
+*.aiff
+.env
+.env.*
+Captures/
