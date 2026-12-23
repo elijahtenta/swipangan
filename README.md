@@ -37,3 +37,7 @@ The initial development build passed an idle launch smoke test, the installer mo
 ## Reliability candidate (0.2.5)
 
 Native picker consent, canceled-start generation checks, explicit standalone synthetic speech test, and more responsive debounced local suggestions. Both no-capture test suites are executed by build.sh. The speech test is opt-in and uses a bundled locally synthesized audio file; it does not test ScreenCaptureKit or request screen access. No hiding, monitoring evasion, or silent recording. Real consented meeting capture still requires validation.
+
+## Meeting workspace (0.3.0 candidate)
+
+Prepare agendas and review ended meetings with a brief, selected TXT/text PDF documents (five maximum), and transcript text. Choose a summary, decisions/actions, follow-up draft, or question and explicitly approve local processing; requests use the local qwen3:8b model on localhost Ollama with redirects rejected. Longer transcripts use the most recent 18,000 characters; reference documents are limited to 6,000 characters each. Copy or edit the result. Save only when requested, then search, reopen, or delete records in the local history. Document text is not retained in saved records. Workspace generation is unavailable during capture. No monitoring evasion, hidden recording, automated typing, or automatic email sending. The build runs a storage and bounded-prompt test suite; interactive consented audio still needs validation.

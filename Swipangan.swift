@@ -617,6 +617,7 @@ struct PrivateOverlayView: View {
 struct ContentView: View {
     @StateObject private var vm = Copilot()
     @StateObject private var overlay = OverlayController()
+    @State private var workspaceOpen = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -626,6 +627,7 @@ struct ContentView: View {
                     Text("Local meeting assistant · private presenter workspace").foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("Meeting workspace") { workspaceOpen = true }.disabled(vm.listening || vm.busy || vm.speechTesting).help("Prepare or review meeting materials; stop capture before opening.")
                 Button("Private Overlay") {
                     overlay.show(vm)
                     if vm.readyToListen && !vm.listening && !vm.busy {
@@ -701,6 +703,7 @@ struct ContentView: View {
             Text("No cloud AI calls. Captures remain local. Transcription and clip functionality require macOS permissions and verification.").font(.caption).foregroundStyle(.secondary)
         }.padding(24).frame(minWidth: 840, minHeight: 640)
             .onAppear { vm.checkScreenPermission() }
+            .sheet(isPresented: $workspaceOpen) { MeetingWorkspaceView(vm: vm) }
             .onDisappear { overlay.close(); Task { await vm.stop(); vm.stopOllama() } }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in vm.stopOllama() }
     }

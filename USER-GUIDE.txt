@@ -1,4 +1,4 @@
-SWIPANGAN 0.2.5 — local macOS prototype
+SWIPANGAN 0.3.0 — local macOS prototype
 Requires macOS 15 or later, Apple Silicon.
 Install: drag Swipangan into Applications, eject the disk image, and open
 that installed copy. Do not grant permissions from a mounted installer. This local development build
@@ -36,3 +36,9 @@ Build verification does not establish real meeting audio or clip quality.
 Before a real meeting, run a short consented test with a separate test participant.
 
 Speech-only check: click Test speech recognition. This transcribes a bundled synthetic question on device, without audio capture, recording, or local AI. PASS verifies only the speech recognizer, not meeting capture. Use the consent-based Native Picker validation next. Suggestions wait for a stable phrase or a ten-second maximum; stop invalidates pending capture and AI work.
+
+Meeting workspace: prepare an agenda or review an ended meeting. Add a brief,
+up to five selected TXT or text-based PDF files, and approved transcript text.
+Choose a task, confirm authorization, and generate with local Ollama. Copy or
+edit results, and save a meeting explicitly for searchable local history.
+Documents are not stored with saved records. Follow-up drafts are never sent.
