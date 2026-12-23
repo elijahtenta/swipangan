@@ -7,7 +7,9 @@ If macOS blocks it, review the usual Privacy & Security approval for this app.
 
 1. Preferred: confirm participant consent and choose the button "Choose window
    in macOS & listen." Select one window in macOS, then grant Speech Recognition
-   if prompted. Use Stop when done. The manual legacy path below is optional.
+   if prompted. Audio from other windows/tabs in the selected app may also
+   be received; stop unrelated playback before selecting. Use Stop when done.
+   Stop terminates only an AI service started by Swipangan, never an external one. The manual legacy path below is optional.
    Legacy: Use Grant permission to authorize screen and system audio capture.
    If asked, enable the installed copy in System Settings, quit, and reopen.
    Recheck shows whether access is granted without prompting. Then choose

@@ -50,6 +50,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
 
 @MainActor final class Copilot: ObservableObject {
     @Published var consent = false
+    @Published var transcriptionOnly = false
     @Published var windows: [SCWindow] = []
     @Published var selected: UInt32 = 0
     @Published var transcript = ""
@@ -111,7 +112,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
     func chooseNativeWindow() {
         guard consent, !busy, !listening, !runningFromInstaller else { return }
         busy = true; awaitingNativeSelection = true
-        status = "Choose one meeting window in macOS. Listening starts only after you confirm the selection."
+        status = "Choose one meeting window in macOS. Audio may include other windows or tabs from that app. Listening starts only after your choice."
         let observer = NativePickerObserver(selected: { [weak self] filter, stream in
             Task { @MainActor in
                 guard let self else { return }
@@ -125,8 +126,8 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
                     self.closeNativePicker(); self.status = "Select a single window and confirm participant permission."; return
                 }
                 await self.startCapture(filter: filter)
-                if self.listening { await self.startOllama() }
-                else { self.closeNativePicker() }
+                if !self.listening { self.closeNativePicker() }
+                else if !self.transcriptionOnly { await self.startOllama(session: self.generation) }
             }
         }, canceled: { [weak self] in
             Task { @MainActor in
@@ -201,6 +202,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         status = "Checking speech recognition permission…"
         audioStatus = "Audio inactive."
         resultCount = 0
+        if transcriptionOnly { stopOllama() }
         let permission = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) } }
         guard permission == .authorized else { status = "Speech Recognition denied or restricted. Enable Swipangan in System Settings → Privacy & Security → Speech Recognition."; return }
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
@@ -244,16 +246,18 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
                     } else if self.resultCount == 0 {
                         self.audioStatus = "Receiving audio buffers; waiting for recognized speech."
                     } else {
-                        self.audioStatus = "Receiving audio · (self.resultCount) speech updates."
+                        self.audioStatus = "Receiving audio · \(self.resultCount) speech updates."
                     }
                     previous = total
                 }
             }
-            suggestionsTask = Task { [weak self] in
-                while !Task.isCancelled {
+            if !transcriptionOnly {
+                suggestionsTask = Task { [weak self] in
+                    while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 12_000_000_000)
-                    guard !Task.isCancelled, let self, self.listening else { return }
-                    if self.transcript.count >= 25, self.transcript != self.lastRequestText, !self.thinking { await self.suggest() }
+                        guard !Task.isCancelled, let self, self.listening, self.generation == session else { return }
+                        if self.transcript.count >= 25, self.transcript != self.lastRequestText, !self.thinking { await self.suggest() }
+                    }
                 }
             }
         } catch { await stop(); status = "Could not start: \(error.localizedDescription)" }
@@ -292,9 +296,13 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
             if !names.contains(model), let name = names.first { model = name }
         } catch { ollamaStatus = "Ollama is not running. Start it below when you want AI suggestions." }
     }
-    func startOllama() async {
+    func startOllama(session: Int? = nil) async {
+        guard !transcriptionOnly else { return }
+        let requestedGeneration = generation
         await checkOllama()
-        guard !ollamaStatus.hasPrefix("Local AI ready"), ownedOllama?.isRunning != true else { return }
+        guard requestedGeneration == generation, !transcriptionOnly, !Task.isCancelled,
+              session == nil || (session == generation && listening),
+              !ollamaStatus.hasPrefix("Local AI ready"), ownedOllama?.isRunning != true else { return }
         let candidates = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/ollama").path, "/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama"]
         guard let executable = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { ollamaStatus = "Install Ollama separately, then check again."; return }
         let process = Process()
@@ -307,30 +315,43 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
             ollamaStatus = "Starting local service…"
             for _ in 0..<5 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, requestedGeneration == generation, session == nil || (session == generation && listening) else { return }
                 await checkOllama()
                 if ollamaStatus.hasPrefix("Local AI ready") { return }
             }
         } catch { ollamaStatus = "Could not start Ollama: " + error.localizedDescription }
     }
     func stopOllama() {
-        if let ownedOllama, ownedOllama.isRunning { ownedOllama.terminate() }
-        ownedOllama = nil; ollamaStatus = "Local service started by this app stopped."
+        guard let ownedOllama else { return }
+        if ownedOllama.isRunning { ownedOllama.terminate() }
+        self.ownedOllama = nil; ollamaStatus = "Stopped the local AI service started by Swipangan."
     }
     func stop() async {
         generation += 1
+        listening = false
+        busy = true
         suggestionsTask?.cancel(); suggestionsTask = nil
+        stopOllama()
         audioMonitorTask?.cancel(); audioMonitorTask = nil
         audioStatus = "Audio inactive."
         if recording { stopClip() }
         sink?.setRequest(nil)
-        if let stream { try? await stream.stopCapture() }
+        var stopError: Error?
+        if let stream {
+            do { try await stream.stopCapture() }
+            catch { stopError = error }
+        }
         speechTask?.cancel(); speechTask = nil
         stream = nil; sink = nil; activeFilter = nil; recognizer = nil
         closeNativePicker()
-        listening = false; status = "Stopped — nothing is captured."
+        listening = false
+        if let stopError {
+            status = "Audio input detached; macOS reported a stop error: \(stopError.localizedDescription). Check the screen-sharing indicator and quit Swipangan if capture remains active."
+        } else { status = "Stopped — nothing is captured." }
     }
     func suggest() async {
-        guard !thinking, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !transcriptionOnly, !thinking, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let requestedGeneration = generation
         thinking = true; defer { thinking = false }
         let context = String(transcript.suffix(5000))
         lastRequestText = transcript
@@ -344,6 +365,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: ["model":model, "messages":messages, "stream":false, "think":false, "keep_alive":0, "options":["num_predict":200]])
             let (data, response) = try await URLSession.shared.data(for: request)
+            guard !Task.isCancelled, requestedGeneration == generation else { return }
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let message = object["message"] as? [String: Any],
@@ -351,10 +373,12 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
                 suggestion = "Local model returned no answer. Check your installed Ollama model name."; return
             }
             suggestion = content
-        } catch { suggestion = "Local Ollama unavailable. Start Ollama and select an installed model. No transcript was sent to an external service." }
+        } catch {
+            guard !Task.isCancelled, requestedGeneration == generation else { return }
+            suggestion = "Local Ollama unavailable. Start Ollama and select an installed model. No transcript was sent to an external service." }
     }
     func screenshot() async {
-        guard consent, listening, let activeFilter else { return }
+        guard !transcriptionOnly, consent, listening, let activeFilter else { return }
         do {
             let config = SCStreamConfiguration()
             let scale = CGFloat(activeFilter.pointPixelScale)
@@ -369,7 +393,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         } catch { clipStatus = "Screenshot failed: \(error.localizedDescription)" }
     }
     func startClip() {
-        guard consent, listening, !recording, !clipFinishing, let stream else { return }
+        guard !transcriptionOnly, consent, listening, !recording, !clipFinishing, let stream else { return }
         do {
             let config = SCRecordingOutputConfiguration()
             config.outputURL = try captureDirectory.appendingPathComponent("Clip-\(UUID().uuidString).mp4")
@@ -391,7 +415,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
     func startOverlayListening() async {
         guard readyToListen, !busy, !listening else { return }
         await start()
-        if listening { await startOllama() }
+        if listening && !transcriptionOnly { await startOllama(session: generation) }
     }
     func setFloating() { floating.toggle(); NSApp.keyWindow?.level = floating ? .floating : .normal }
 }
@@ -452,8 +476,11 @@ struct PrivateOverlayView: View {
                         Button("Recheck") { vm.checkScreenPermission() }
                     }.font(.caption)
                 }
+                Text("Audio can include other tabs or windows in the chosen app. Close other audio playback before selecting a source.").font(.caption2).foregroundStyle(.secondary)
                 Toggle("Participants have agreed to capture.", isOn: $vm.consent)
                     .font(.caption).disabled(vm.busy)
+                Toggle("Transcription-only test (no AI or saved captures)", isOn: $vm.transcriptionOnly)
+                    .font(.caption2).disabled(vm.busy)
                 Button("Choose window in macOS & listen") { vm.chooseNativeWindow() }
                     .buttonStyle(.borderedProminent)
                     .disabled(!vm.consent || vm.busy || vm.runningFromInstaller)
@@ -489,13 +516,13 @@ struct PrivateOverlayView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Suggest") { Task { await vm.suggest() } }
-                        .disabled(vm.thinking || vm.transcript.isEmpty)
+                        .disabled(vm.transcriptionOnly || vm.thinking || vm.transcript.isEmpty)
                 }
                 if !vm.ollamaStatus.hasPrefix("Local AI ready") {
                     HStack {
                         Text(vm.ollamaStatus).font(.caption).lineLimit(2).foregroundStyle(.secondary)
                         Spacer()
-                        Button("Start AI") { Task { await vm.startOllama() } }
+                        Button("Start AI") { Task { await vm.startOllama() } }.disabled(vm.transcriptionOnly)
                     }
                 }
             }
@@ -537,6 +564,7 @@ struct ContentView: View {
                 Button("Recheck") { vm.checkScreenPermission() }
             }
             Toggle("I have permission to transcribe, screenshot and record this meeting.", isOn: $vm.consent).disabled(vm.busy || vm.listening)
+            Toggle("Transcription-only test (no AI or saved captures)", isOn: $vm.transcriptionOnly).disabled(vm.busy || vm.listening)
             HStack {
                 Button("Choose window in macOS & listen") { vm.chooseNativeWindow() }.buttonStyle(.borderedProminent)
                     .disabled(!vm.consent || vm.busy || vm.listening || vm.runningFromInstaller)
@@ -549,8 +577,8 @@ struct ContentView: View {
             HStack {
                 Button("Start listening") { Task { await vm.start() } }.buttonStyle(.borderedProminent).disabled(!vm.readyToListen || vm.busy || vm.listening)
                 Button("Stop") { Task { await vm.stop() } }.disabled(!vm.listening)
-                Button("Screenshot") { Task { await vm.screenshot() } }.disabled(!vm.listening)
-                Button(vm.recording ? "Stop clip" : "Record clip") { if vm.recording { vm.stopClip() } else { vm.startClip() } }.disabled(!vm.listening || vm.clipFinishing)
+                Button("Screenshot") { Task { await vm.screenshot() } }.disabled(vm.transcriptionOnly || !vm.listening)
+                Button(vm.recording ? "Stop clip" : "Record clip") { if vm.recording { vm.stopClip() } else { vm.startClip() } }.disabled(vm.transcriptionOnly || !vm.listening || vm.clipFinishing)
                 Button("Show captures") { vm.openCaptures() }
             }
             HStack { Circle().fill(vm.listening ? Color.red : Color.gray).frame(width: 10,height: 10); Text(vm.status).font(.callout).fontWeight(.medium) }
@@ -565,7 +593,7 @@ struct ContentView: View {
                     Text("Suggested response").font(.headline)
                     HStack {
                         TextField("Installed Ollama model", text: $vm.model)
-                        Button(vm.thinking ? "Thinking…" : "Suggest") { Task { await vm.suggest() } }.disabled(vm.thinking || vm.transcript.isEmpty)
+                        Button(vm.thinking ? "Thinking…" : "Suggest") { Task { await vm.suggest() } }.disabled(vm.transcriptionOnly || vm.thinking || vm.transcript.isEmpty)
                     }
                     ScrollView { Text(vm.suggestion.isEmpty ? "Suggestions appear here when you ask or during an active session." : vm.suggestion).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(10) }.background(.quaternary.opacity(0.4))
                 }
@@ -578,7 +606,7 @@ struct ContentView: View {
                 Text(vm.ollamaStatus).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Check AI") { Task { await vm.checkOllama() } }
-                Button("Start local AI") { Task { await vm.startOllama() } }.help("Starts the response model only; use Start listening to capture meeting audio.")
+                Button("Start local AI") { Task { await vm.startOllama() } }.disabled(vm.transcriptionOnly).help("Starts the response model only; use Start listening to capture meeting audio.")
                 Button("Stop local AI") { vm.stopOllama() }
             }
             Text("No cloud AI calls. Captures remain local. Transcription and clip functionality require macOS permissions and verification.").font(.caption).foregroundStyle(.secondary)

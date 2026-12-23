@@ -1,0 +1,13 @@
+# Native picker validation (not yet completed on device)
+
+Use only the installed candidate and the existing synthetic QuickTime clip; no real meeting, screenshots, or clip recording. Open QuickTime and stop any other QuickTime playback. Confirm no unrelated audio is playing in that app. Keep system volume unchanged.
+
+1. Open the versioned app from Applications, not a mounted installer. Confirm nothing is listening. Enable **Transcription-only test** (no AI, screenshots, or clips); confirm consent covers only this synthetic test.
+2. Open **Choose window in macOS & listen**, then cancel once. Expect idle/canceled status and no system sharing indicator or speech updates. No audio may be captured.
+3. Repeat, select only the synthetic QuickTime window through the visible macOS picker, and personally grant Speech Recognition permission if prompted. If the stream cannot start, record the status verbatim; do not retry other sources or grant broad permissions automatically.
+4. Play the existing synthetic clip. Expect a transition from waiting to receiving buffers, then nonzero speech updates with intelligible words that reflect the clip's release-priority question. Audio buffers alone do not establish that transcription worked.
+5. While the clip is playing, press Stop. Confirm the system sharing indicator ends, status says stopped, and no new transcript or updates arrive for ten seconds. If macOS reports a stop error, quit and verify the indicator ends. Do not claim a pass from the UI status alone.
+6. Repeat the start/stop test twice. Separate from audio validation, test suggestions with synthetic text only if requested. Confirm no local AI service started during transcription-only mode; if testing local AI later, Stop should end only the process started by Swipangan, not a separate preexisting service.
+7. Record the exact build, device and outcome for steps 1–6. Do not distribute until this passes and the app has appropriate distribution signing and notarization.
+
+Reference: Apple ScreenCaptureKit session at https://developer.apple.com/videos/play/wwdc2022/10155/ explains app-wide audio scope even with a single-window visual filter.

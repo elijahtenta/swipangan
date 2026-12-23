@@ -16,7 +16,7 @@ Run `./build.sh` from this repository on a Mac. It creates an ad-hoc signed deve
 ## Privacy and usage
 
 - Obtain participant permission before any transcription, screenshot or clip.
-- Preferred source selection: after obtaining participant permission, use Choose window in macOS & listen. This uses the system single-window chooser for per-session authorization and leaves system capture indicators visible. Legacy listing is a fallback.
+- Preferred source selection: after obtaining participant permission, use Choose window in macOS & listen. This uses the system single-window chooser for per-session authorization and leaves system capture indicators visible. Legacy listing is a fallback. Audio may include other tabs or windows of the chosen app; close unrelated playback before selection.
 - Install to Applications and eject the DMG before granting permission. The first-run screen authorization check uses Core Graphics preflight; only the explicit Grant permission button asks. The app displays buffer arrival and speech updates separately. No test captures are sent to a network service.
 - Nothing is captured automatically on launch. Choose the meeting window and start explicitly; stop when finished.
 - Capture operates on the selected app/window; audio may include other playback from that application.
@@ -25,6 +25,10 @@ Run `./build.sh` from this repository on a Mac. It creates an ad-hoc signed deve
 - Private Overlay opens a separate compact floating panel, sharing the same notes, live session and suggestions as the main dashboard. After consent and source selection, opening it starts listening and local AI. Closing the panel does not stop the session; use Stop.
 - Floating presenter notes are not guaranteed hidden during full-display sharing. Share only the intended window or a separate display and verify the participant view.
 - The repo excludes captured content, model binaries, build products and credentials.
+
+## Validation
+
+Use Transcription-only test to disable automatic/manual AI and saved clips or screenshots while assessing the speech pipeline. Stop cancels pending suggestions and stops only an AI service owned by Swipangan. See [the test checklist](VALIDATION.md) for the consented synthetic audio run.
 
 ## Verification
 
