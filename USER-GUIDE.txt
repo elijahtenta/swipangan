@@ -1,4 +1,4 @@
-SWIPANGAN 0.3.0 — local macOS prototype
+SWIPANGAN 0.3.1 — local macOS prototype
 Requires macOS 15 or later, Apple Silicon.
 Install: drag Swipangan into Applications, eject the disk image, and open
 that installed copy. Do not grant permissions from a mounted installer. This local development build
@@ -42,3 +42,5 @@ up to five selected TXT or text-based PDF files, and approved transcript text.
 Choose a task, confirm authorization, and generate with local Ollama. Copy or
 edit results, and save a meeting explicitly for searchable local history.
 Documents are not stored with saved records. Follow-up drafts are never sent.
+
+Live transcript: Meeting app audio captures the selected application; Microphone (room) uses the current input device only after participant consent and macOS microphone permission. One source at a time; no background capture. The visible level and buffer count distinguish silence from speech processing. Save transcript after stopping. The synthetic speech check now feeds audio through the same PCM conversion path, without recording.

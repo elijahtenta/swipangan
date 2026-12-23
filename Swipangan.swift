@@ -9,17 +9,37 @@ import UniformTypeIdentifiers
 final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate {
     private let lock = NSLock()
     private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var receivedBuffers = 0
-    var bufferCount: Int { lock.lock(); defer { lock.unlock() }; return receivedBuffers }
+    private let converter = SpeechPCMConverter()
+    private var received = 0
+    private var submitted = 0
+    private var failed = 0
+    private var recentPeak: Float = 0
+    var stats: (received: Int, submitted: Int, failed: Int, peak: Float) {
+        lock.lock(); defer { lock.unlock() }
+        let value = (received, submitted, failed, recentPeak)
+        recentPeak = 0
+        return value
+    }
     let stopped: (Error) -> Void
     init(request: SFSpeechAudioBufferRecognitionRequest, stopped: @escaping (Error) -> Void) {
-        self.currentRequest = request; self.stopped = stopped
+        currentRequest = request; self.stopped = stopped
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio, sampleBuffer.isValid else { return }
+        guard type == .audio else { return }
+        guard let buffer = AudioInput.pcm(from: sampleBuffer) else {
+            lock.lock(); received += 1; failed += 1; lock.unlock(); return
+        }
+        append(buffer)
+    }
+    func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock(); defer { lock.unlock() }
-        receivedBuffers += 1
-        currentRequest?.appendAudioSampleBuffer(sampleBuffer)
+        guard let request = currentRequest else { return }
+        received += 1
+        recentPeak = max(recentPeak, AudioInput.peak(buffer))
+        guard let pcm = converter.convert(buffer, to: request.nativeAudioFormat) else {
+            failed += 1; return
+        }
+        request.append(pcm); submitted += 1
     }
     func setRequest(_ request: SFSpeechAudioBufferRecognitionRequest?) {
         lock.lock(); defer { lock.unlock() }
@@ -51,6 +71,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
 @MainActor final class Copilot: ObservableObject {
     @Published var consent = false
     @Published var transcriptionOnly = false
+    @Published var microphoneSession = false
     @Published var windows: [SCWindow] = []
     @Published var selected: UInt32 = 0
     @Published var transcript = ""
@@ -107,6 +128,8 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
     private var segmentID = 0
     private var stream: SCStream?
     private var sink: AudioSink?
+    private var microphoneEngine: AVAudioEngine?
+    private var microphoneTapInstalled = false
     private var speechTask: SFSpeechRecognitionTask?
     private var clip: SCRecordingOutput?
     private var clipDelegate: ClipDelegate?
@@ -232,7 +255,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         config.width = 1280; config.height = 720
         config.minimumFrameInterval = CMTime(value: 1, timescale: 15)
         config.capturesAudio = true; config.excludesCurrentProcessAudio = true
-        config.sampleRate = 48000; config.channelCount = 2
+        config.sampleRate = 48000; config.channelCount = 1
         let newStream = SCStream(filter: filter, configuration: config, delegate: audio)
         do {
             try newStream.addStreamOutput(audio, type: .audio, sampleHandlerQueue: queue)
@@ -242,41 +265,101 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
             guard generation == session else { try? await newStream.stopCapture(); return }
             listening = true; status = "LISTENING — tell participants. Stop when the meeting ends."
             audioStatus = "Waiting for audio from selected app…"
-            audioMonitorTask = Task { [weak self, weak audio] in
-                var previous = 0
-                var quietTicks = 0
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    guard !Task.isCancelled, let self, let audio, self.listening, self.generation == session else { return }
-                    let total = audio.bufferCount
-                    quietTicks = total == previous ? quietTicks + 1 : 0
-                    if total == 0 || quietTicks >= 2 {
-                        self.audioStatus = "No audio buffers arriving. Play audio in the selected app and check the selected window."
-                    } else if self.resultCount == 0 {
-                        self.audioStatus = "Receiving audio buffers; waiting for recognized speech."
-                    } else {
-                        self.audioStatus = "Receiving audio · \(self.resultCount) speech updates."
-                    }
-                    previous = total
-                }
-            }
-            if !transcriptionOnly {
-                suggestionsTask = Task { [weak self] in
-                    // Start only after a successful, consented capture; no AI in test mode.
-                    await self?.startOllama(session: session)
-                    var cadence = SuggestionCadence()
-                    while !Task.isCancelled {
-                        try? await Task.sleep(nanoseconds: 1_000_000_000)
-                        guard !Task.isCancelled, let self, self.listening, self.generation == session else { return }
-                        if cadence.shouldRequest(self.transcript, lastRequest: self.lastRequestText,
-                                                 thinking: self.thinking) { await self.suggest() }
-                    }
-                }
-            }
+            monitorInput(audio, session: session)
+            startSuggestions(session: session)
         } catch {
             guard generation == session else { return }
             await stop()
             status = "Could not start: \(error.localizedDescription)"
+        }
+    }
+    // Microphone-only sessions are intentionally explicit, with participant permission.
+    // Use headphones and the app-window source for remote-only audio. Do not claim dual input.
+    func startMicrophone() async {
+        guard consent, !busy, !listening, !speechTesting, !runningFromInstaller else { return }
+        generation += 1
+        let session = generation
+        busy = true
+        defer { if generation == session { busy = false } }
+        status = "Checking microphone and Speech Recognition permissions…"
+        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        guard generation == session, consent, !Task.isCancelled else { return }
+        guard granted else { status = "Microphone access declined. Enable it in macOS Privacy & Security → Microphone."; return }
+        let auth = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
+            SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
+        }
+        guard generation == session, consent, !Task.isCancelled else { return }
+        guard auth == .authorized, let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+              recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+            status = "On-device speech recognition is unavailable; nothing captured."; return
+        }
+        self.recognizer = recognizer
+        completedTranscript = transcript; liveSegment = ""; resultCount = 0
+        microphoneSession = true
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = true; req.shouldReportPartialResults = true
+        let audio = AudioSink(request: req) { _ in }
+        let engine = AVAudioEngine()
+        let node = engine.inputNode
+        let format = node.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            microphoneSession = false; self.recognizer = nil
+            status = "No microphone input device available."; return
+        }
+        sink = audio; microphoneEngine = engine
+        node.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in audio.append(buffer) }
+        microphoneTapInstalled = true
+        startSpeechSegment(req, session: session)
+        do {
+            engine.prepare(); try engine.start()
+            listening = true; status = "LISTENING · MICROPHONE — tell everyone in the room. Stop when finished."
+            monitorInput(audio, session: session); startSuggestions(session: session)
+        } catch { await stop(); status = "Microphone could not start: " + error.localizedDescription }
+    }
+    private func monitorInput(_ audio: AudioSink, session: Int) {
+        audioStatus = "Waiting for audio samples…"
+        audioMonitorTask = Task { [weak self, weak audio] in
+            var previous = 0, quietTicks = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled, let self, let audio, self.listening, self.generation == session else { return }
+                let stats = audio.stats
+                quietTicks = stats.received == previous ? quietTicks + 1 : 0
+                let level = Int(stats.peak * 100)
+                if stats.received == 0 || quietTicks >= 2 {
+                    self.audioStatus = "No audio samples arriving. Check the selected source."
+                } else if stats.submitted == 0 {
+                    self.audioStatus = "Audio arrived, but PCM conversion failed (\(stats.failed))."
+                } else if stats.peak < 0.002 {
+                    self.audioStatus = "Audio buffers arriving, but near-silent · \(self.resultCount) speech updates."
+                } else {
+                    self.audioStatus = "Audio level \(level)% · \(stats.submitted) buffers sent · \(self.resultCount) speech updates."
+                }
+                previous = stats.received
+            }
+        }
+    }
+    private func startSuggestions(session: Int) {
+        guard !transcriptionOnly else { return }
+        suggestionsTask = Task { [weak self] in
+            await self?.startOllama(session: session)
+            var cadence = SuggestionCadence()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, self.listening, self.generation == session else { return }
+                if cadence.shouldRequest(self.transcript, lastRequest: self.lastRequestText,
+                                         thinking: self.thinking) { await self.suggest() }
+            }
+        }
+    }
+    func saveTranscript() {
+        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !listening, !busy else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "Swipangan Transcript.txt"
+        if panel.runModal() == .OK, let destination = panel.url {
+            do { try transcript.write(to: destination, atomically: true, encoding: .utf8); status = "Transcript saved to " + destination.lastPathComponent }
+            catch { status = "Could not save transcript: " + error.localizedDescription }
         }
     }
     private func startSpeechSegment(_ request: SFSpeechAudioBufferRecognitionRequest, session: Int) {
@@ -321,10 +404,10 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
             speechTesting = false; return
         }
         self.testRecognizer = recognizer
-        let request = SFSpeechURLRecognitionRequest(url: url)
+        let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = false
-        speechTestStatus = "Transcribing the bundled synthetic sample on device…"
+        speechTestStatus = "Transcribing buffered synthetic PCM on device…"
         speechTestTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor in
                 guard let self, attempt == self.speechTestGeneration, self.speechTesting else { return }
@@ -340,6 +423,21 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
                 }
             }
         }
+        let audio = AudioSink(request: request) { _ in }
+        do {
+            let file = try AVAudioFile(forReading: url)
+            guard let chunk = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096) else {
+                speechTestStatus = "Could not allocate synthetic PCM buffer."; finishSpeechTest(); return
+            }
+            while file.framePosition < file.length {
+                try file.read(into: chunk)
+                if chunk.frameLength == 0 { break }
+                audio.append(chunk)
+            }
+            let stats = audio.stats
+            guard stats.submitted > 0 else { speechTestStatus = "Synthetic PCM conversion failed."; finishSpeechTest(); return }
+            audio.setRequest(nil)
+        } catch { speechTestStatus = "Synthetic audio test failed: " + error.localizedDescription; finishSpeechTest(); return }
         speechTestTimeout = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 30_000_000_000)
             guard !Task.isCancelled, let self, attempt == self.speechTestGeneration, self.speechTesting else { return }
@@ -417,6 +515,11 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         audioMonitorTask?.cancel(); audioMonitorTask = nil
         audioStatus = "Audio inactive."
         if recording { stopClip() }
+        if let engine = microphoneEngine {
+            if microphoneTapInstalled { engine.inputNode.removeTap(onBus: 0) }
+            engine.stop()
+        }
+        microphoneTapInstalled = false; microphoneEngine = nil; microphoneSession = false
         sink?.setRequest(nil)
         var stopError: Error?
         if let stream {
@@ -529,7 +632,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
 }
 struct PrivateOverlayView: View {
     @ObservedObject var vm: Copilot
-    @State private var showNotes = false
+    @State private var overlayTab = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
@@ -563,6 +666,8 @@ struct PrivateOverlayView: View {
                     .font(.caption).disabled(vm.busy)
                 Toggle("Transcription-only test (no AI or saved captures)", isOn: $vm.transcriptionOnly)
                     .font(.caption2).disabled(vm.busy)
+                Button("Start microphone (room)") { Task { await vm.startMicrophone() } }
+                    .disabled(!vm.consent || vm.busy || vm.speechTesting || vm.runningFromInstaller)
                 Button("Choose window in macOS & listen") { vm.chooseNativeWindow() }
                     .buttonStyle(.borderedProminent)
                     .disabled(!vm.consent || vm.busy || vm.speechTesting || vm.runningFromInstaller)
@@ -577,11 +682,14 @@ struct PrivateOverlayView: View {
                     }.pickerStyle(.menu).labelsHidden().disabled(vm.busy || vm.windows.isEmpty)
                 }
             }
-            Picker("View", selection: $showNotes) {
-                Text("Suggested replies").tag(false)
-                Text("Notes").tag(true)
+            Picker("View", selection: $overlayTab) {
+                Text("Replies").tag(0)
+                Text("Transcript").tag(1)
+                Text("Notes").tag(2)
             }.pickerStyle(.segmented).labelsHidden()
-            if showNotes {
+            if overlayTab == 1 {
+                ScrollView { Text(vm.transcript.isEmpty ? "Waiting for speech…" : vm.transcript).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+            } else if overlayTab == 2 {
                 TextEditor(text: $vm.notes)
                     .font(.callout)
                     .border(.gray.opacity(0.2))
@@ -628,16 +736,11 @@ struct ContentView: View {
                 }
                 Spacer()
                 Button("Meeting workspace") { workspaceOpen = true }.disabled(vm.listening || vm.busy || vm.speechTesting).help("Prepare or review meeting materials; stop capture before opening.")
-                Button("Private Overlay") {
-                    overlay.show(vm)
-                    if vm.readyToListen && !vm.listening && !vm.busy {
-                        Task { await vm.startOverlayListening() }
-                    }
-                }.buttonStyle(.borderedProminent)
-                    .help("Open the compact panel. Starts listening only after permission and a meeting window are selected.")
+                Button("Private Overlay") { overlay.show(vm) }.buttonStyle(.borderedProminent)
+                    .help("Open the compact panel. Choose an audio source and explicitly start listening.")
                 Button(vm.floating ? "Unpin" : "Float on top") { vm.setFloating() }
             }
-            Text("Share only your presentation window or a different display. Full-display sharing may reveal this panel. Only capture meetings with participant permission. Audio may include other playback from the selected application.").font(.callout).foregroundStyle(.secondary)
+            Text("Select Meeting app audio for remote speakers or Microphone for room speech; one source at a time. Share only your presentation window or a different display. Full-display sharing may reveal this panel. Only capture meetings with participant permission. Audio may include other playback from the selected application.").font(.callout).foregroundStyle(.secondary)
             if vm.runningFromInstaller {
                 Text("Install the app in Applications, eject the disk image, and reopen the installed version before granting access.").font(.callout.bold()).foregroundStyle(.orange)
             }
@@ -650,7 +753,9 @@ struct ContentView: View {
             Toggle("I have permission to transcribe, screenshot and record this meeting.", isOn: $vm.consent).disabled(vm.busy || vm.listening)
             Toggle("Transcription-only test (no AI or saved captures)", isOn: $vm.transcriptionOnly).disabled(vm.busy || vm.listening)
             HStack {
-                Button("Choose window in macOS & listen") { vm.chooseNativeWindow() }.buttonStyle(.borderedProminent)
+                Button("Meeting app audio") { vm.chooseNativeWindow() }.buttonStyle(.borderedProminent)
+                    .disabled(!vm.consent || vm.busy || vm.listening || vm.speechTesting || vm.runningFromInstaller)
+                Button("Microphone (room)") { Task { await vm.startMicrophone() } }
                     .disabled(!vm.consent || vm.busy || vm.listening || vm.speechTesting || vm.runningFromInstaller)
                 Button(vm.busy ? "Working…" : "Find windows (legacy)") { Task { await vm.refreshWindows() } }.disabled(vm.busy || vm.listening)
                 Picker("Source", selection: $vm.selected) {
@@ -661,8 +766,8 @@ struct ContentView: View {
             HStack {
                 Button("Start listening") { Task { await vm.start() } }.buttonStyle(.borderedProminent).disabled(!vm.readyToListen || vm.busy || vm.listening)
                 Button(vm.listening ? "Stop" : "Cancel") { Task { await vm.stop() } }.disabled(!vm.listening && !vm.busy)
-                Button("Screenshot") { Task { await vm.screenshot() } }.disabled(vm.transcriptionOnly || !vm.listening)
-                Button(vm.recording ? "Stop clip" : "Record clip") { if vm.recording { vm.stopClip() } else { vm.startClip() } }.disabled(vm.transcriptionOnly || !vm.listening || vm.clipFinishing)
+                Button("Screenshot") { Task { await vm.screenshot() } }.disabled(vm.transcriptionOnly || vm.microphoneSession || !vm.listening)
+                Button(vm.recording ? "Stop clip" : "Record clip") { if vm.recording { vm.stopClip() } else { vm.startClip() } }.disabled(vm.transcriptionOnly || vm.microphoneSession || !vm.listening || vm.clipFinishing)
                 Button("Show captures") { vm.openCaptures() }
             }
             HStack { Circle().fill(vm.listening ? Color.red : Color.gray).frame(width: 10,height: 10); Text(vm.status).font(.callout).fontWeight(.medium) }
@@ -677,7 +782,11 @@ struct ContentView: View {
             if !vm.clipStatus.isEmpty { Text(vm.clipStatus).font(.caption).foregroundStyle(.secondary) }
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading) {
-                    Text("Live transcript").font(.headline)
+                    HStack {
+                        Text("Live transcript").font(.headline)
+                        Spacer()
+                        Button("Save transcript") { vm.saveTranscript() }.disabled(vm.listening || vm.busy || vm.transcript.isEmpty)
+                    }
                     TextEditor(text: $vm.transcript).font(.system(.body, design: .monospaced)).border(.gray.opacity(0.3))
                 }
                 VStack(alignment: .leading) {

@@ -30,6 +30,7 @@ struct MeetingWorkspaceView: View {
     @State private var requestID = UUID()
     @State private var task: Task<Void, Never>?
     @State private var approved = false
+    @State private var resultIsCurrent = false
     private let store = LocalMeetingStore()
 
     var body: some View {
@@ -87,14 +88,14 @@ struct MeetingWorkspaceView: View {
                         Image(systemName: "doc.text")
                         Text(doc.name).lineLimit(1)
                         Spacer()
-                        Button { documents.removeAll { $0.id == doc.id }; cancelRequest(); approved = false } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).help("Remove document")
+                        Button { documents.removeAll { $0.id == doc.id }; invalidateResult(); approved = false } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).help("Remove document")
                     }.font(.caption)
                 }
                 Text("TXT and text-based PDF; up to 6,000 characters per file.").font(.caption2).foregroundStyle(.secondary)
                 HStack {
                     Text("Transcript / notes").font(.headline)
                     Spacer()
-                    Button("Use current transcript") { transcript = vm.transcript; approved = false }.disabled(vm.listening || vm.busy)
+                    Button("Use current transcript") { transcript = vm.transcript; invalidateResult(); approved = false }.disabled(vm.listening || vm.busy)
                 }
                 TextEditor(text: $transcript).frame(minHeight: 120).border(.gray.opacity(0.25))
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -112,9 +113,9 @@ struct MeetingWorkspaceView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(result, forType: .string)
                         status = "Copied result."
-                    }.disabled(result.isEmpty)
+                    }.disabled(result.isEmpty || !resultIsCurrent)
                     Spacer()
-                    Button("Save meeting") { save() }.disabled(!approved || !hasMaterials || working)
+                    Button("Save meeting") { save() }.disabled(!approved || !hasMaterials || working || (!result.isEmpty && !resultIsCurrent))
                 }
                 HStack {
                     Text("Workspace model: Qwen3 8B (local)").font(.caption).foregroundStyle(.secondary)
@@ -124,15 +125,15 @@ struct MeetingWorkspaceView: View {
                 }
                 Text(vm.ollamaStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 Text("For long meetings, AI uses the last 18,000 transcript characters and up to 6,000 from each selected document.").font(.caption2).foregroundStyle(.secondary)
-                Text("Result").font(.headline)
+                Text(result.isEmpty || resultIsCurrent ? "Result" : "Previous draft — regenerate for these materials").font(.headline)
                 TextEditor(text: $result).font(.body).border(.gray.opacity(0.25))
                 Text("Review AI-generated notes before sharing. Follow-up drafts are never sent automatically.").font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .onChange(of: brief) { _, _ in cancelRequest(); approved = false }
-        .onChange(of: transcript) { _, _ in cancelRequest(); approved = false }
-        .onChange(of: mode) { _, _ in cancelRequest() }
-        .onChange(of: question) { _, _ in cancelRequest() }
+        .onChange(of: brief) { _, _ in invalidateResult(); approved = false }
+        .onChange(of: transcript) { _, _ in invalidateResult(); approved = false }
+        .onChange(of: mode) { _, _ in invalidateResult() }
+        .onChange(of: question) { _, _ in invalidateResult() }
     }
 
     private var archive: some View {
@@ -165,12 +166,12 @@ struct MeetingWorkspaceView: View {
     }
     private func load(_ record: MeetingRecord) {
         cancelRequest(); title = record.title; brief = record.brief; transcript = record.transcript
-        result = record.result; mode = WorkspaceMode(rawValue: record.mode) ?? .recap
+        result = record.result; resultIsCurrent = true; mode = WorkspaceMode(rawValue: record.mode) ?? .recap
         documents = []; question = ""; approved = false; tab = 0
         status = "Saved meeting opened. Reference documents are not retained."
     }
     private func save() {
-        guard approved, hasMaterials, !working else { return }
+        guard approved, hasMaterials, !working, result.isEmpty || resultIsCurrent else { return }
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = MeetingRecord(id: UUID(), date: Date(), title: name.isEmpty ? "Untitled meeting" : name, brief: brief, transcript: transcript, result: result, mode: mode.rawValue)
         do { try store.save(record); status = "Saved privately on this Mac."; reload() }
@@ -199,8 +200,11 @@ struct MeetingWorkspaceView: View {
                 documents.append(WorkspaceDocument(name: url.lastPathComponent, text: String(text.prefix(WorkspaceCore.documentLimit))))
             } catch { skipped.append(url.lastPathComponent) }
         }
-        cancelRequest(); approved = false
+        invalidateResult(); approved = false
         status = skipped.isEmpty ? "Documents added locally." : "Some files could not be read or exceeded the limits: " + skipped.joined(separator: ", ")
+    }
+    private func invalidateResult() {
+        cancelRequest(); resultIsCurrent = false
     }
     private func cancelRequest() {
         requestID = UUID(); task?.cancel(); task = nil; working = false
@@ -230,7 +234,7 @@ struct MeetingWorkspaceView: View {
                       !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     status = "Local model returned no response. Check the installed Ollama model."; return
                 }
-                result = body; status = "Draft ready. Review before sharing."
+                result = body; resultIsCurrent = true; status = "Draft ready. Review before sharing."
             } catch {
                 guard requestID == id, !Task.isCancelled else { return }
                 status = "Local AI unavailable. Start local AI and ensure qwen3:8b is installed. No external AI request was made."

@@ -4,6 +4,7 @@ import Foundation
         let vm = Copilot()
         precondition(!vm.listening && !vm.recording && !vm.consent && !vm.busy)
         await vm.start()
+        await vm.startMicrophone()
         vm.chooseNativeWindow()
         precondition(!vm.listening && !vm.recording && !vm.busy)
         vm.transcriptionOnly = true
