@@ -2,6 +2,8 @@
 
 Use only the installed candidate and the existing synthetic QuickTime clip; no real meeting, screenshots, or clip recording. Open QuickTime and stop any other QuickTime playback. Confirm no unrelated audio is playing in that app. Keep system volume unchanged.
 
+0. With no meeting active, click Test speech recognition. Approve the Speech Recognition permission if needed. A PASS with release/priority/next week confirms on-device file transcription only. Cancel must not start audio capture.
+
 1. Open the versioned app from Applications, not a mounted installer. Confirm nothing is listening. Enable **Transcription-only test** (no AI, screenshots, or clips); confirm consent covers only this synthetic test.
 2. Open **Choose window in macOS & listen**, then cancel once. Expect idle/canceled status and no system sharing indicator or speech updates. No audio may be captured.
 3. Repeat, select only the synthetic QuickTime window through the visible macOS picker, and personally grant Speech Recognition permission if prompted. If the stream cannot start, record the status verbatim; do not retry other sources or grant broad permissions automatically.

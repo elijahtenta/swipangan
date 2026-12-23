@@ -12,7 +12,12 @@ for size in 16 32 128 256 512; do
   /usr/bin/sips -z "$((size*2))" "$((size*2))" "$OUT/Swipangan-Icon.png" --out "$ICON/icon_${size}x${size}@2x.png" >/dev/null
 done
 /usr/bin/iconutil -c icns "$ICON" -o "$APP/Contents/Resources/Swipangan.icns"
-/usr/bin/swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos15.0 Swipangan.swift -o "$APP/Contents/MacOS/Swipangan" -framework SwiftUI -framework AppKit -framework ScreenCaptureKit -framework Speech -framework AVFoundation
+/usr/bin/swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos15.0 Swipangan.swift SuggestionCadence.swift -o "$APP/Contents/MacOS/Swipangan" -framework SwiftUI -framework AppKit -framework ScreenCaptureKit -framework Speech -framework AVFoundation
+/usr/bin/say -v Samantha -o "$APP/Contents/Resources/SpeechTest.aiff" "This is an offline speech test. What is our top release priority for next week?"
+/usr/bin/swiftc SuggestionCadence.swift SuggestionCadenceTests.swift -o "$OUT/suggestion-tests"
+"$OUT/suggestion-tests"
+/usr/bin/swiftc -swift-version 5 -parse-as-library -D SWIPANGAN_TEST -target arm64-apple-macos15.0 Swipangan.swift SuggestionCadence.swift SessionSafetyTests.swift -o "$OUT/session-safety-tests" -framework SwiftUI -framework AppKit -framework ScreenCaptureKit -framework Speech -framework AVFoundation
+"$OUT/session-safety-tests"
 /usr/bin/codesign --force --sign - "$APP"
 /usr/bin/codesign --verify --deep --strict "$APP"
 mkdir "$OUT/installer"

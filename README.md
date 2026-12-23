@@ -33,3 +33,7 @@ Use Transcription-only test to disable automatic/manual AI and saved clips or sc
 ## Verification
 
 The initial development build passed an idle launch smoke test, the installer mounted and its executable and icon were verified, and a synthetic question produced a response using Qwen3 8B on localhost. Real-system audio transcription, recording and screenshot functionality still require a consented interactive test. See USER-GUIDE.txt for setup.
+
+## Reliability candidate (0.2.5)
+
+Native picker consent, canceled-start generation checks, explicit standalone synthetic speech test, and more responsive debounced local suggestions. Both no-capture test suites are executed by build.sh. The speech test is opt-in and uses a bundled locally synthesized audio file; it does not test ScreenCaptureKit or request screen access. No hiding, monitoring evasion, or silent recording. Real consented meeting capture still requires validation.
