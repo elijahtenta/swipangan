@@ -20,3 +20,9 @@ Reference: Apple ScreenCaptureKit session at https://developer.apple.com/videos/
 - Stop detaches audio immediately and allows up to two seconds for accepted speech to finalize; timeout/error leaves a partial-transcript notice. New sessions preserve prior text with a clear separator while suggestions use current-session text.
 - Glass-style cards, restrained amber accent, persistent system/light/dark appearance, overlay recent transcript preview.
 - Build and four automated suites passed. Actual capture/latency and visual appearance in both themes are not yet verified; use a consented sample session before considering this reliable.
+
+### 0.3.3 layout refinement
+The installed 0.3.2 dashboard was visually checked. The transcript and reply
+panels were too short at the default window size. This revision prioritizes
+their height, consolidates the controls, and collapses notes and test tools.
+All four automated suites pass. Live speech latency remains unverified.

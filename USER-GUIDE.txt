@@ -1,46 +1,34 @@
-SWIPANGAN 0.3.1 — local macOS prototype
-Requires macOS 15 or later, Apple Silicon.
-Install: drag Swipangan into Applications, eject the disk image, and open
-that installed copy. Do not grant permissions from a mounted installer. This local development build
-is ad-hoc signed, not notarized for external distribution. Do not disable Gatekeeper.
-If macOS blocks it, review the usual Privacy & Security approval for this app.
+SWIPANGAN 0.3.3 — native Mac meeting workspace
+Apple Silicon, macOS 15 or later.
+Install: drag the app into Applications, eject the disk image, and open the
+installed copy. This local development build is ad-hoc signed, not notarized
+for external distribution. Do not disable Gatekeeper.
 
-1. Preferred: confirm participant consent and choose the button "Choose window
-   in macOS & listen." Select one window in macOS, then grant Speech Recognition
-   if prompted. Audio from other windows/tabs in the selected app may also
-   be received; stop unrelated playback before selecting. Use Stop when done.
-   Stop terminates only an AI service started by Swipangan, never an external one. The manual legacy path below is optional.
-   Legacy: Use Grant permission to authorize screen and system audio capture.
-   If asked, enable the installed copy in System Settings, quit, and reopen.
-   Recheck shows whether access is granted without prompting. Then choose
-   the meeting window; selection does not start capture.
-2. With all participants' knowledge and permission, check the consent box. Grant macOS screen/system audio and Speech
-   Recognition permissions when prompted. Start listening to transcribe on-device.
-   Audio may include other playback from that application.
-3. Start local AI or check an already running Ollama service. Qwen3:8b is installed
-   on the development Mac. Suggestions require a running model; no external API
-   sends transcript content. Click Suggest for a test or type text manually.
-4. Record clip / Stop clip or Screenshot only with permission. The controls
-   and recording status are visible. Captures are saved into Documents / Swipangan Captures. Nothing is captured automatically on app launch.
-5. Private Overlay opens a compact resizable panel with live suggested replies
-   and notes. After consent and meeting source selection, it starts listening
-   and local AI; otherwise select the window and consent right in the overlay. Use Stop to stop audio;
-   closing the overlay alone leaves the main session running. Start local AI
-   alone does not listen. The live audio status distinguishes absent buffers
-   from buffers arriving and speech updates. Buffers alone do not prove audible speech. Float on top still pins the full dashboard.
-   To keep notes private, share only a
-   selected application window or a different display, and check what participants
-   can see. Full-screen/display sharing can reveal this window.
-
-Build verification does not establish real meeting audio or clip quality.
-Before a real meeting, run a short consented test with a separate test participant.
-
-Speech-only check: click Test speech recognition. This transcribes a bundled synthetic question on device, without audio capture, recording, or local AI. PASS verifies only the speech recognizer, not meeting capture. Use the consent-based Native Picker validation next. Suggestions wait for a stable phrase or a ten-second maximum; stop invalidates pending capture and AI work.
-
-Meeting workspace: prepare an agenda or review an ended meeting. Add a brief,
-up to five selected TXT or text-based PDF files, and approved transcript text.
-Choose a task, confirm authorization, and generate with local Ollama. Copy or
-edit results, and save a meeting explicitly for searchable local history.
-Documents are not stored with saved records. Follow-up drafts are never sent.
-
-Live transcript: Meeting app audio captures the selected application; Microphone (room) uses the current input device only after participant consent and macOS microphone permission. One source at a time; no background capture. The visible level and buffer count distinguish silence from speech processing. Save transcript after stopping. The synthetic speech check now feeds audio through the same PCM conversion path, without recording.
+1. With participant permission, check the consent box. Choose Meeting app
+   audio and select a window using the macOS picker for remote speakers,
+   or Microphone (room) for consented speech near the Mac. One source at a time.
+   Other tabs/windows in the selected app can contribute audio. Grant normal
+   macOS Speech Recognition and audio permissions yourself if prompted.
+2. Live transcript displays partial text as available. Local AI is prepared
+   automatically; short response suggestions stream as they are produced.
+   No external AI API receives the transcript. Use Stop to detach the source;
+   the app briefly finishes accepted words and warns if text may be partial.
+   Save transcript writes a local text file after Stop.
+3. Private Overlay is a compact panel with replies, recent transcript and notes.
+   It is an ordinary detectable window. Share only your presentation window
+   or a different display; full-screen sharing may show the overlay. Closing
+   the panel does not stop the active session. Use Stop.
+4. Screenshot or Record clip requires participant permission and a meeting
+   app audio source; recording is visible. Captures save locally in Documents /
+   Swipangan Captures. Nothing captures automatically at launch.
+5. Select System, Light or Dark at the top. Presenter notes and advanced
+   tools expand only when needed.
+6. Audio permissions & tests includes the speech-only built-in sample, legacy
+   source picker, and transcription-only mode. A PASS on the bundled sample
+   does not prove real meeting audio. Test a short consented conversation
+   before relying on this build. For local AI troubleshooting, expand Advanced
+   AI & diagnostics. Only the Ollama service started by Swipangan is stopped
+   by Swipangan. Qwen3:8b is installed on the development Mac.
+7. Meeting workspace: prepare or review a meeting, attach up to five supported
+   text/PDF references, use approved transcript material, generate and save
+   locally. Follow-up drafts are never sent automatically.

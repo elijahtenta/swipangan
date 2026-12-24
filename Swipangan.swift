@@ -840,6 +840,7 @@ struct ContentView: View {
     @State private var workspaceOpen = false
     @State private var diagnosticsOpen = false
     @State private var sourceDiagnostics = false
+    @State private var notesOpen = false
     @AppStorage("swipangan.appearance") private var appearance = "System"
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -859,7 +860,7 @@ struct ContentView: View {
                     .help("Open the compact panel. Choose an audio source and explicitly start listening.")
                 Button(vm.floating ? "Unpin" : "Float on top") { vm.setFloating() }
             }
-            Text("Select Meeting app audio for remote speakers or Microphone for room speech; one source at a time. AI suggestions start automatically with listening. Share only your presentation window or a different display. Full-display sharing may reveal this panel. Only capture meetings with participant permission. Audio may include other playback from the selected application.").font(.callout).foregroundStyle(.secondary)
+            Text("Choose one audio source. Replies start automatically. Use with participant permission. Meeting app audio may include other tabs; share only your presentation window to keep notes separate.").font(.callout).foregroundStyle(.secondary)
             if vm.runningFromInstaller {
                 Text("Install the app in Applications, eject the disk image, and reopen the installed version before granting access.").font(.callout.bold()).foregroundStyle(.orange)
             }
@@ -873,14 +874,12 @@ struct ContentView: View {
                     .background(.thinMaterial, in: Capsule())
             }
             Toggle("I have permission to transcribe, screenshot and record this meeting.", isOn: $vm.consent).disabled(vm.busy || vm.listening)
-            Toggle("Transcription-only test (no AI or saved captures)", isOn: $vm.transcriptionOnly).disabled(vm.busy || vm.listening)
             HStack {
                 Button("Meeting app audio") { vm.chooseNativeWindow() }.buttonStyle(.borderedProminent)
                     .disabled(!vm.consent || vm.busy || vm.listening || vm.speechTesting || vm.runningFromInstaller)
                 Button("Microphone (room)") { Task { await vm.startMicrophone() } }
                     .disabled(!vm.consent || vm.busy || vm.listening || vm.speechTesting || vm.runningFromInstaller)
-            }
-            HStack {
+                Spacer()
                 Button(vm.listening ? "Stop" : "Cancel") { Task { await vm.stop() } }.disabled(!vm.listening && !vm.busy)
                 Button("Screenshot") { Task { await vm.screenshot() } }.disabled(vm.transcriptionOnly || vm.microphoneSession || !vm.listening)
                 Button(vm.recording ? "Stop clip" : "Record clip") { if vm.recording { vm.stopClip() } else { vm.startClip() } }.disabled(vm.transcriptionOnly || vm.microphoneSession || !vm.listening || vm.clipFinishing)
@@ -889,6 +888,7 @@ struct ContentView: View {
             HStack { Circle().fill(vm.listening ? Color.red : Color.gray).frame(width: 10,height: 10); Text(vm.status).font(.callout).fontWeight(.medium) }
             if vm.listening { Text(vm.audioStatus).font(.caption).foregroundStyle(.secondary) }
             DisclosureGroup("Audio permissions & tests", isExpanded: $sourceDiagnostics) {
+            Toggle("Transcription-only test (no AI or saved captures)", isOn: $vm.transcriptionOnly).disabled(vm.busy || vm.listening)
             HStack {
                 Text(vm.screenPermission ? "Legacy screen permission: granted" : "Native window picker available").font(.caption)
                 Button("Grant permission") { vm.requestScreenPermission() }.disabled(vm.screenPermission || vm.listening)
@@ -923,7 +923,12 @@ struct ContentView: View {
                     if vm.listening || vm.busy {
                         LiveTranscriptView(vm: vm).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
                     } else {
-                        TextEditor(text: $vm.transcript).font(.system(.body, design: .default)).scrollContentBackground(.hidden).padding(5).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                        ZStack(alignment: .topLeading) {
+                            TextEditor(text: $vm.transcript).font(.system(.body, design: .default)).scrollContentBackground(.hidden).padding(5).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                            if vm.transcript.isEmpty {
+                                Text("Your live transcript appears here.").font(.callout).foregroundStyle(.secondary).padding(10).allowsHitTesting(false)
+                            }
+                        }
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).glassCard()
                 VStack(alignment: .leading) {
@@ -933,11 +938,10 @@ struct ContentView: View {
                         Spacer()
                         Button(vm.thinking ? "Replying…" : "Suggest now") { Task { await vm.suggest() } }.disabled(vm.transcriptionOnly || vm.thinking || !vm.listening || vm.transcript.isEmpty)
                     }
-                    ScrollView { Text(vm.suggestion.isEmpty ? "Suggestions appear here when you ask or during an active session." : vm.suggestion).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(10) }.background(.quaternary.opacity(0.4))
+                    ScrollView { Text(vm.suggestion.isEmpty ? "Suggested replies appear automatically when you start listening." : vm.suggestion).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(10) }.background(.quaternary.opacity(0.4))
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).glassCard()
-            }
-            VStack(alignment: .leading) {
-                Label("Presenter notes", systemImage: "note.text").font(.headline)
+            }.frame(minHeight: 240, maxHeight: .infinity).layoutPriority(1)
+            DisclosureGroup("Presenter notes", isExpanded: $notesOpen) {
                 TextEditor(text: $vm.notes).scrollContentBackground(.hidden).padding(5).frame(minHeight: 65, maxHeight: 100).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
             }.glassCard()
             DisclosureGroup("Advanced AI & diagnostics", isExpanded: $diagnosticsOpen) {
