@@ -1,4 +1,4 @@
-SWIPANGAN 0.3.3 — native Mac meeting workspace
+SWIPANGAN 0.3.4 — native Mac meeting workspace
 Apple Silicon, macOS 15 or later.
 Install: drag the app into Applications, eject the disk image, and open the
 installed copy. This local development build is ad-hoc signed, not notarized
@@ -18,8 +18,14 @@ for external distribution. Do not disable Gatekeeper.
    It is an ordinary detectable window. Share only your presentation window
    or a different display; full-screen sharing may show the overlay. Closing
    the panel does not stop the active session. Use Stop.
-4. Screenshot or Record clip requires participant permission and a meeting
-   app audio source; recording is visible. Captures save locally in Documents /
+4. Screenshot + ask: confirm permission and select one allowed window in the
+   macOS picker, or capture the currently selected meeting window. The PNG is
+   stored locally; text recognition and the local AI reply appear in Screen.
+   This reads visible text, not arbitrary graphics. Record clip likewise lets
+   you select a permitted window directly for a visibly indicated video-only
+   clip. During the clip, you can explicitly use Screenshot + ask on the same
+   permitted window. For audio with speech replies, first use Meeting app
+   audio, then Record clip. Stop clip or Stop finishes capture. Captures save in Documents /
    Swipangan Captures. Nothing captures automatically at launch.
 5. Select System, Light or Dark at the top. Presenter notes and advanced
    tools expand only when needed.

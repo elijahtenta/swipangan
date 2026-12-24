@@ -26,3 +26,18 @@ The installed 0.3.2 dashboard was visually checked. The transcript and reply
 panels were too short at the default window size. This revision prioritizes
 their height, consolidates the controls, and collapses notes and test tools.
 All four automated suites pass. Live speech latency remains unverified.
+
+### 0.3.4 direct window capture candidate
+- Screenshot + ask offers a native single-window selection when no permitted
+  window is active. It saves one PNG locally and reads visible text via Vision;
+  the local text model streams a separate Screen response. No external API.
+- Record clip offers a native single-window selection for a visible video-only
+  clip when idle; existing meeting audio sessions can record a clip and continue
+  speech suggestions. A user-initiated screenshot can read the selected clip
+  window. No hidden capture, evasion, background screen analysis or full video
+  inference is implemented.
+- Consent, transcription-only, stop and synthetic text OCR tests passed; all
+  four build suites passed. The standalone headless test fixture uses a
+  generated bitmap containing only test words; it captures no real screen.
+- Actual OS picker, live speech, screenshot, clip playback and model response
+  on the selected source remain to be validated with participant permission.
