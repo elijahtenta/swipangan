@@ -1,4 +1,4 @@
-SWIPANGAN 0.3.5 — native Mac meeting workspace
+SWIPANGAN 0.3.6 — native Mac meeting workspace
 Apple Silicon, macOS 15 or later.
 Install: drag the app into Applications, eject the disk image, and open the
 installed copy. This local development build is ad-hoc signed, not notarized
@@ -24,6 +24,8 @@ for external distribution. Do not disable Gatekeeper.
 4. Screenshot + ask: confirm permission and select one allowed window in the
    macOS picker, or capture the currently selected meeting window. The PNG is
    stored locally; text recognition and the local AI reply appear in Screen.
+   If the AI is still warming, the app waits; Retry screen response can
+   reuse the recognized text before Stop without a second screenshot.
    This reads visible text, not arbitrary graphics. Record clip likewise lets
    you select a permitted window directly for a visibly indicated video-only
    clip. During the clip, you can explicitly use Screenshot + ask on the same

@@ -55,3 +55,17 @@ All four automated suites pass. Live speech latency remains unverified.
   cancels preparation and stops only an app-owned local service.
 - All four automated suites passed. No actual meeting, user screen or mic
   content was captured or used in the benchmark. Live-source tests pending.
+
+### 0.3.6 screenshot reply reliability candidate
+- In the 0.3.5 source, screenshot OCR fell back after 10 seconds of waiting
+  while model prewarm took 11.19 seconds in a synthetic benchmark. This was
+  a code finding, not a reproduced interactive failure.
+- Extend the bounded wait to 40 seconds, display waiting state, keep
+  recognized text in memory for an explicit Retry screen response action,
+  and clear pending text on Stop. No second screenshot or new permission
+  is required for the retry, and no background capture is added.
+- Regression tests cover measured cold load, ready, timeout and cancellation;
+  all four automated suites passed. Candidate DMG built, not installed.
+- Test a harmless fake document during cold and warm sessions and verify
+  that Stop cancels pending work. MP4 recording does not analyze the video;
+  the separate speech path and user-initiated screenshot OCR are distinct.

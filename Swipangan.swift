@@ -91,6 +91,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
     @Published var status = "Idle — nothing is captured."
     @Published var clipStatus = ""
     @Published var screenshotAnswer = ""
+    @Published private(set) var pendingScreenshotText = ""
     @Published var screenshotAnalyzing = false
     private var screenshotJob: Task<Void, Never>?
     private var screenClipStream: SCStream?
@@ -603,6 +604,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         awaitingNativeSelection = false
         suggestionsTask?.cancel(); suggestionsTask = nil
         screenshotJob?.cancel(); screenshotJob = nil; screenshotAnalyzing = false
+        pendingScreenshotText = ""
         thinking = false
         aiPreparing = false
         lastRequestText = ""
@@ -714,6 +716,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         guard !transcriptionOnly, consent, !screenshotAnalyzing else { return }
         let requestGeneration = generation
         screenshotAnalyzing = true
+        pendingScreenshotText = ""
         var analyzing = false
         defer { if !analyzing && generation == requestGeneration { screenshotAnalyzing = false } }
         do {
@@ -745,14 +748,42 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         guard !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             screenshotAnswer = "No legible text found. This model reads text from screenshots, not images or charts."; return
         }
-        // Avoid competing with an active live reply. Preserve the screenshot and show extracted text.
-        for _ in 0..<40 {
-            if !thinking && !aiPreparing { break }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard generation == requestGeneration, consent, !Task.isCancelled else { return }
+        pendingScreenshotText = String(extracted.prefix(3000))
+        await requestScreenReply(extracted: pendingScreenshotText, requestGeneration: requestGeneration)
+    }
+    var canRetryScreenResponse: Bool {
+        consent && !transcriptionOnly && !busy && !speechTesting && !screenshotAnalyzing && !pendingScreenshotText.isEmpty
+    }
+    func retryScreenResponse() {
+        guard canRetryScreenResponse else { return }
+        let requestGeneration = generation
+        let text = pendingScreenshotText
+        screenshotAnalyzing = true
+        screenshotJob = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.generation == requestGeneration {
+                    self.screenshotAnalyzing = false; self.screenshotJob = nil
+                    if !self.listening { self.stopOllama() }
+                }
+            }
+            await self.requestScreenReply(extracted: text, requestGeneration: requestGeneration)
         }
+    }
+    private func requestScreenReply(extracted: String, requestGeneration: Int) async {
+        guard generation == requestGeneration, consent, !Task.isCancelled else { return }
+        // Preserve the explicitly captured OCR while the shared model warms.
+        // A user can retry the same text after a timeout without recapturing.
+        let waitStart = ProcessInfo.processInfo.systemUptime
+        screenshotAnswer = "Text recognized. Waiting for local AI…"
+        while ScreenReplyWait.shouldWait(busy: thinking || aiPreparing,
+                elapsed: ProcessInfo.processInfo.systemUptime - waitStart,
+                valid: generation == requestGeneration && consent && !Task.isCancelled) {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        guard generation == requestGeneration, consent, !Task.isCancelled else { return }
         if thinking || aiPreparing {
-            screenshotAnswer = "Live reply still processing. Recognized text:\n" + String(extracted.prefix(1200)); return
+            screenshotAnswer = "AI still preparing. Retry screen response when ready. Recognized text:\n" + String(extracted.prefix(1200)); return
         }
         await startOllama()
         guard generation == requestGeneration, consent, !Task.isCancelled else { return }
@@ -779,7 +810,8 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
                 }
                 if object["done"] as? Bool == true { break }
             }
-            if result.isEmpty { screenshotAnswer = "Recognized text:\n" + String(extracted.prefix(1200)) }
+            if result.isEmpty { screenshotAnswer = "AI returned no reply. Retry screen response. Recognized text:\n" + String(extracted.prefix(1200)) }
+            else { pendingScreenshotText = "" }
         } catch {
             guard generation == requestGeneration, consent, !Task.isCancelled else { return }
             screenshotAnswer = "Local AI unavailable. Recognized text:\n" + String(extracted.prefix(1200))
@@ -986,6 +1018,7 @@ struct PrivateOverlayView: View {
                 LiveTranscriptView(vm: vm)
             } else if overlayTab == 3 {
                 ScrollView { Text(vm.screenshotAnswer.isEmpty ? "Choose a permitted window with Screenshot + ask to read its text." : vm.screenshotAnswer).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                if vm.canRetryScreenResponse { Button("Retry screen response") { vm.retryScreenResponse() }.font(.caption) }
             } else if overlayTab == 2 {
                 TextEditor(text: $vm.notes)
                     .font(.callout)
@@ -1157,6 +1190,9 @@ struct ContentView: View {
                         Text(vm.transcriptionOnly ? "Transcription only" : (vm.aiPreparing ? "Preparing AI…" : (vm.listening ? "Automatic suggestions" : "Starts with listening"))).font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         Button(vm.thinking ? "Replying…" : "Suggest now") { Task { await vm.suggest() } }.disabled(vm.transcriptionOnly || vm.thinking || !vm.listening || vm.aiPreparing || vm.transcript.isEmpty)
+                    }
+                    if responseTab == 1, vm.canRetryScreenResponse {
+                        Button("Retry screen response") { vm.retryScreenResponse() }.font(.caption)
                     }
                     if responseTab == 0, !vm.replyLatency.isEmpty {
                         Text(vm.replyLatency).font(.caption2).foregroundStyle(.secondary)

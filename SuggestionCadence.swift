@@ -19,3 +19,12 @@ struct SuggestionCadence {
         return true
     }
 }
+
+// Screenshot responses wait for an already-running local model request, but
+// never silently discard OCR when the model is still warming.
+enum ScreenReplyWait {
+    static let maxSeconds: TimeInterval = 40
+    static func shouldWait(busy: Bool, elapsed: TimeInterval, valid: Bool) -> Bool {
+        valid && busy && elapsed < maxSeconds
+    }
+}

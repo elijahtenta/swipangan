@@ -15,6 +15,10 @@ import Foundation
         var blocked = SuggestionCadence()
         for _ in 1...15 { precondition(!blocked.shouldRequest(phrase, lastRequest: "", thinking: true)) }
         precondition(blocked.shouldRequest(phrase, lastRequest: "", thinking: false))
-        print("Suggestion cadence: 5 scenarios passed (short, stable, duplicate, continuous, busy).")
+        precondition(ScreenReplyWait.shouldWait(busy: true, elapsed: 11.19, valid: true))
+        precondition(!ScreenReplyWait.shouldWait(busy: false, elapsed: 11.19, valid: true))
+        precondition(!ScreenReplyWait.shouldWait(busy: true, elapsed: 40, valid: true))
+        precondition(!ScreenReplyWait.shouldWait(busy: true, elapsed: 1, valid: false))
+        print("Suggestion cadence: 5 scenarios passed. Screen reply wait: measured cold start, ready, timeout, canceled passed.")
     }
 }
