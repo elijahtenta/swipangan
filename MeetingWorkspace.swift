@@ -52,6 +52,8 @@ struct MeetingWorkspaceView: View {
             Text("No automatic recording or saving. Documents are session-only; saved records contain the title, brief, transcript and result. Use only information you are allowed to process.").font(.caption).foregroundStyle(.secondary)
         }
         .padding(20)
+        .background { GlassBackdrop() }
+        .tint(SwipanganTheme.amber)
         .frame(minWidth: 820, idealWidth: 900, minHeight: 600, idealHeight: 700)
         .onAppear { transcript = vm.transcript; if !transcript.isEmpty { mode = .recap }; reload() }
         .onDisappear { cancelRequest() }

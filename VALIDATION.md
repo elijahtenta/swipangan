@@ -13,3 +13,10 @@ Use only the installed candidate and the existing synthetic QuickTime clip; no r
 7. Record the exact build, device and outcome for steps 1–6. Do not distribute until this passes and the app has appropriate distribution signing and notarization.
 
 Reference: Apple ScreenCaptureKit session at https://developer.apple.com/videos/play/wwdc2022/10155/ explains app-wide audio scope even with a single-window visual filter.
+
+### 0.3.2 responsiveness and appearance candidate
+- Partial speech text remains independent of streamed local replies. Automatic reply cadence is sampled twice per second and requests after roughly one second of stable eligible text or three seconds of continuous updates; one request at a time.
+- Short reply, reduced recent context, 45-second live model cache, automatic local AI startup; advanced controls are collapsed. No new model downloads or cloud AI.
+- Stop detaches audio immediately and allows up to two seconds for accepted speech to finalize; timeout/error leaves a partial-transcript notice. New sessions preserve prior text with a clear separator while suggestions use current-session text.
+- Glass-style cards, restrained amber accent, persistent system/light/dark appearance, overlay recent transcript preview.
+- Build and four automated suites passed. Actual capture/latency and visual appearance in both themes are not yet verified; use a consented sample session before considering this reliable.

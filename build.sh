@@ -13,7 +13,11 @@ for size in 16 32 128 256 512; do
 done
 /usr/bin/iconutil -c icns "$ICON" -o "$APP/Contents/Resources/Swipangan.icns"
 /usr/bin/swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos15.0 Swipangan.swift AudioInput.swift SuggestionCadence.swift MeetingWorkspaceCore.swift MeetingWorkspace.swift -o "$APP/Contents/MacOS/Swipangan" -framework SwiftUI -framework AppKit -framework ScreenCaptureKit -framework Speech -framework AVFoundation -framework PDFKit
-/usr/bin/say -v Samantha -o "$APP/Contents/Resources/SpeechTest.aiff" "This is an offline speech test. What is our top release priority for next week?"
+if [[ -n "${SPEECH_TEST_SAMPLE:-}" ]]; then
+  cp "$SPEECH_TEST_SAMPLE" "$APP/Contents/Resources/SpeechTest.aiff"
+else
+  /usr/bin/say -v Samantha -o "$APP/Contents/Resources/SpeechTest.aiff" "This is an offline speech test. What is our top release priority for next week?"
+fi
 /usr/bin/swiftc SuggestionCadence.swift SuggestionCadenceTests.swift -o "$OUT/suggestion-tests"
 "$OUT/suggestion-tests"
 /usr/bin/swiftc -swift-version 5 -parse-as-library -D SWIPANGAN_TEST -target arm64-apple-macos15.0 Swipangan.swift AudioInput.swift SuggestionCadence.swift MeetingWorkspaceCore.swift MeetingWorkspace.swift SessionSafetyTests.swift -o "$OUT/session-safety-tests" -framework SwiftUI -framework AppKit -framework ScreenCaptureKit -framework Speech -framework AVFoundation -framework PDFKit

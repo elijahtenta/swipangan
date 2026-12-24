@@ -8,10 +8,10 @@ import Foundation
         precondition(!c.shouldRequest(phrase, lastRequest: "", thinking: false))
         precondition(c.shouldRequest(phrase, lastRequest: "", thinking: false))
         precondition(!c.shouldRequest(phrase, lastRequest: phrase, thinking: false))
-        for i in 1...9 {
+        for i in 1...5 {
             precondition(!c.shouldRequest(phrase + String(i), lastRequest: phrase, thinking: false))
         }
-        precondition(c.shouldRequest(phrase + "10", lastRequest: phrase, thinking: false))
+        precondition(c.shouldRequest(phrase + "6", lastRequest: phrase, thinking: false))
         var blocked = SuggestionCadence()
         for _ in 1...15 { precondition(!blocked.shouldRequest(phrase, lastRequest: "", thinking: true)) }
         precondition(blocked.shouldRequest(phrase, lastRequest: "", thinking: false))
