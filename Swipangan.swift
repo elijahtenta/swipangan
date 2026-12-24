@@ -100,6 +100,8 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
     @Published var listening = false
     @Published var recording = false
     @Published var thinking = false
+    @Published var aiPreparing = false
+    @Published var replyLatency = ""
     @Published var floating = false
     @Published var clipFinishing = false
     @Published var ollamaStatus = "Local AI not checked."
@@ -159,6 +161,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         liveSegment = ""
         lastRequestText = ""
         suggestion = ""
+        replyLatency = ""
     }
     private func publishTranscript() {
         transcript = completedTranscript + (completedTranscript.isEmpty || completedTranscript.hasSuffix("\n") ? "" : "\n") + liveSegment
@@ -394,7 +397,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
     private func startSuggestions(session: Int) {
         guard !transcriptionOnly else { return }
         suggestionsTask = Task { [weak self] in
-            await self?.startOllama(session: session)
+            await self?.prepareReplyModel(session: session)
             var cadence = SuggestionCadence()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
@@ -402,6 +405,32 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
                 if cadence.shouldRequest(self.sessionTranscript, lastRequest: self.lastRequestText,
                                          thinking: self.thinking || self.screenshotAnalyzing) { await self.suggest() }
             }
+        }
+    }
+    private func prepareReplyModel(session: Int) async {
+        guard listening, consent, !transcriptionOnly, generation == session else { return }
+        aiPreparing = true
+        defer { if generation == session { aiPreparing = false } }
+        await startOllama(session: session)
+        guard !Task.isCancelled, generation == session, listening, consent,
+              ollamaStatus.hasPrefix("Local AI ready") else { return }
+        // Ollama's empty prompt preloads the already installed model. It receives
+        // no speech or image content, and never downloads a model.
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/generate")!)
+        request.httpMethod = "POST"; request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["model":model, "prompt":"", "stream":false, "keep_alive":"2m", "options":["num_ctx":2048]])
+            let local = URLSession(configuration: .ephemeral, delegate: NoWorkspaceRedirects(), delegateQueue: nil)
+            defer { local.finishTasksAndInvalidate() }
+            let (_, response) = try await local.data(for: request)
+            guard !Task.isCancelled, generation == session, listening, consent else { return }
+            if (response as? HTTPURLResponse)?.statusCode != 200 {
+                ollamaStatus = "AI warm-up unavailable; will retry with the next reply."
+            }
+        } catch {
+            guard !Task.isCancelled, generation == session, listening, consent else { return }
+            ollamaStatus = "AI warm-up timed out; transcription continues."
         }
     }
     func saveTranscript() {
@@ -575,6 +604,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         suggestionsTask?.cancel(); suggestionsTask = nil
         screenshotJob?.cancel(); screenshotJob = nil; screenshotAnalyzing = false
         thinking = false
+        aiPreparing = false
         lastRequestText = ""
         cancelSpeechTest()
         stopOllama()
@@ -618,8 +648,10 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         } else { status = incomplete ? "Stopped — last phrase may be partial. Nothing is captured." : "Stopped — nothing is captured." }
     }
     func suggest() async {
-        guard !transcriptionOnly, !screenshotAnalyzing, !thinking, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !transcriptionOnly, !screenshotAnalyzing, !aiPreparing, !thinking, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let requestedGeneration = generation
+        let startedAt = Date()
+        var firstToken: TimeInterval?
         thinking = true
         defer { if requestedGeneration == generation { thinking = false } }
         let context = String(sessionTranscript.suffix(1800))
@@ -633,7 +665,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
             ["role": "user", "content": "Meeting context:\n\(context)"]
         ]
         do {
-            request.httpBody = try JSONSerialization.data(withJSONObject: ["model":model, "messages":messages, "stream":true, "think":false, "keep_alive":listening ? "45s" : "0s", "options":["num_predict":80, "num_ctx":2048]])
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["model":model, "messages":messages, "stream":true, "think":false, "keep_alive":listening ? "2m" : "0s", "options":["num_predict":80, "num_ctx":2048]])
             let localSession = URLSession(configuration: .ephemeral, delegate: NoWorkspaceRedirects(), delegateQueue: nil)
             defer { localSession.finishTasksAndInvalidate() }
             let (bytes, response) = try await localSession.bytes(for: request)
@@ -651,12 +683,17 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
                 }
                 if let message = object["message"] as? [String: Any],
                    let content = message["content"] as? String, !content.isEmpty {
+                    if firstToken == nil {
+                        firstToken = Date().timeIntervalSince(startedAt)
+                        replyLatency = String(format: "First text %.2fs", firstToken ?? 0)
+                    }
                     output += content
                     suggestion = output
                 }
                 if object["done"] as? Bool == true { break }
             }
             if output.isEmpty { suggestion = "Local model returned no answer. Check the model name." }
+            else if let firstToken { replyLatency = String(format: "First text %.2fs · complete %.2fs", firstToken, Date().timeIntervalSince(startedAt)) }
         } catch {
             guard !Task.isCancelled, requestedGeneration == generation else { return }
             suggestion = "Local Ollama unavailable. Start Ollama and select an installed model. No transcript was sent to an external service." }
@@ -710,11 +747,11 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
         }
         // Avoid competing with an active live reply. Preserve the screenshot and show extracted text.
         for _ in 0..<40 {
-            if !thinking { break }
+            if !thinking && !aiPreparing { break }
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard generation == requestGeneration, consent, !Task.isCancelled else { return }
         }
-        if thinking {
+        if thinking || aiPreparing {
             screenshotAnswer = "Live reply still processing. Recognized text:\n" + String(extracted.prefix(1200)); return
         }
         await startOllama()
@@ -727,7 +764,7 @@ final class NativePickerObserver: NSObject, SCContentSharingPickerObserver {
             ["role":"user", "content":"Permitted screenshot OCR:\n" + String(extracted.prefix(3000))]
         ]
         do {
-            req.httpBody = try JSONSerialization.data(withJSONObject: ["model": model, "messages":messages, "stream":true, "think":false, "keep_alive":listening ? "45s" : "0s", "options":["num_predict":100,"num_ctx":2048]])
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["model": model, "messages":messages, "stream":true, "think":false, "keep_alive":listening ? "2m" : "0s", "options":["num_predict":100,"num_ctx":2048]])
             let local = URLSession(configuration: .ephemeral, delegate: NoWorkspaceRedirects(), delegateQueue: nil)
             defer { local.finishTasksAndInvalidate() }
             let (bytes, response) = try await local.bytes(for: req)
@@ -969,11 +1006,11 @@ struct PrivateOverlayView: View {
                         .padding(8)
                 }.background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
                 HStack {
-                    Text(vm.thinking ? "Thinking…" : (vm.transcript.isEmpty ? "Waiting for speech" : "Transcript available"))
+                    Text(vm.aiPreparing ? "Preparing AI…" : (vm.thinking ? "Replying…" : (vm.transcript.isEmpty ? "Waiting for speech" : "Transcript available")))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Suggest now") { Task { await vm.suggest() } }
-                        .disabled(vm.transcriptionOnly || vm.thinking || !vm.listening || vm.transcript.isEmpty)
+                        .disabled(vm.transcriptionOnly || vm.thinking || !vm.listening || vm.aiPreparing || vm.transcript.isEmpty)
                 }
                 if !vm.ollamaStatus.hasPrefix("Local AI ready") {
                     HStack {
@@ -1117,9 +1154,12 @@ struct ContentView: View {
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 125)
                     }
                     HStack {
-                        Text(vm.transcriptionOnly ? "Transcription only" : (vm.listening ? "Automatic suggestions" : "Starts with listening")).font(.caption).foregroundStyle(.secondary)
+                        Text(vm.transcriptionOnly ? "Transcription only" : (vm.aiPreparing ? "Preparing AI…" : (vm.listening ? "Automatic suggestions" : "Starts with listening"))).font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Button(vm.thinking ? "Replying…" : "Suggest now") { Task { await vm.suggest() } }.disabled(vm.transcriptionOnly || vm.thinking || !vm.listening || vm.transcript.isEmpty)
+                        Button(vm.thinking ? "Replying…" : "Suggest now") { Task { await vm.suggest() } }.disabled(vm.transcriptionOnly || vm.thinking || !vm.listening || vm.aiPreparing || vm.transcript.isEmpty)
+                    }
+                    if responseTab == 0, !vm.replyLatency.isEmpty {
+                        Text(vm.replyLatency).font(.caption2).foregroundStyle(.secondary)
                     }
                     ScrollView {
                         Text(responseTab == 1 ? (vm.screenshotAnswer.isEmpty ? "Capture a permitted window with Screenshot + ask to analyze its text locally." : vm.screenshotAnswer) : (vm.suggestion.isEmpty ? "Suggested replies appear automatically when you start listening." : vm.suggestion))

@@ -1,4 +1,4 @@
-SWIPANGAN 0.3.4 — native Mac meeting workspace
+SWIPANGAN 0.3.5 — native Mac meeting workspace
 Apple Silicon, macOS 15 or later.
 Install: drag the app into Applications, eject the disk image, and open the
 installed copy. This local development build is ad-hoc signed, not notarized
@@ -10,7 +10,10 @@ for external distribution. Do not disable Gatekeeper.
    Other tabs/windows in the selected app can contribute audio. Grant normal
    macOS Speech Recognition and audio permissions yourself if prompted.
 2. Live transcript displays partial text as available. Local AI is prepared
-   automatically; short response suggestions stream as they are produced.
+   automatically at consented session start; short response suggestions stream as
+   they are produced. Initial model loading can take about 12 seconds on the
+   development Mac, while transcription proceeds independently. Reply timing
+   appears in the Speech response tab.
    No external AI API receives the transcript. Use Stop to detach the source;
    the app briefly finishes accepted words and warns if text may be partial.
    Save transcript writes a local text file after Stop.

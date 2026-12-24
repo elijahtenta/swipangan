@@ -41,3 +41,17 @@ All four automated suites pass. Live speech latency remains unverified.
   generated bitmap containing only test words; it captures no real screen.
 - Actual OS picker, live speech, screenshot, clip playback and model response
   on the selected source remain to be validated with participant permission.
+
+### 0.3.5 reply latency
+- On the development Mac the bundled speech sample returned PASS. Two isolated
+  Qwen3:8b synthetic chat requests: cold first content 12.35s, complete 13.22s;
+  cached first content 0.19s, complete 1.04s.
+- Validated empty-prompt preload: HTTP 200, 11.19s; subsequent first content
+  0.40s, complete 1.18s. Temporary local test services stopped when done.
+  These are synthetic model timings, not guaranteed speech-to-response latency.
+- Authorized listening now prepares the installed model while transcription
+  continues, with a two-minute model cache and visible reply timing. Launch
+  does not preload, transcription-only mode does not start AI, and Stop
+  cancels preparation and stops only an app-owned local service.
+- All four automated suites passed. No actual meeting, user screen or mic
+  content was captured or used in the benchmark. Live-source tests pending.
